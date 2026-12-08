@@ -45,6 +45,7 @@ The failover daemon is not in `main` yet. Nothing has been tested on hardware.
 | `pios/rootfs/` | Files installed on the Pi: udev naming helper, per-radio systemd unit, status tool, modprobe options |
 | `config/mimohl.conf` | Radio plan: role, country, SSIDs, channel + bandwidth per radio |
 | `openwrt/` | Alternative OpenWrt image (Morse Micro's fork, RPi 4 board profile) |
+| `tests/dongle/` | Test plan and scripts for newly built dongles (USB, probe, re-probe, scan, per-bandwidth link and throughput, soak) against a golden box |
 | `tools/test-compile-driver.sh` | Cross-compiles the patched driver against a Pi kernel; no Pi needed |
 | `docs/design.md` | Resilient link design: RF plan, architecture, failover logic, test plan |
 | `docs/bring-up.md` | Step-by-step bring-up and acceptance checks |
