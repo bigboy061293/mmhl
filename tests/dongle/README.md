@@ -17,7 +17,7 @@ limits.
            /                         \
   golden dongle (fixed port)        DUT (fixed port)
   on a 2-3 m USB extension          antenna upright
-  AP "dongle-test", 10.10.9.1       own network namespace, STA 10.10.9.2
+  AP "dongle-test-<bw>M", 10.10.9.1       own network namespace, STA 10.10.9.2
            ~~~~~~~~~~~~ over the air, 2-3 m ~~~~~~~~~~~~
 ```
 
@@ -39,8 +39,9 @@ limits.
   `pi-image/two-pi-test-plan.md`, "Gap: iperf3"), and
   `options morse country=US bcf=bcf_mf15457.bin` in
   `/etc/modprobe.d/morse.conf` (the dongle OTP is blank).
-- The driver must be this repo's build (`CONFIG_MORSE_USER_ACCESS` off).
-  Otherwise the second dongle fails to probe and every DUT fails T2.
+- The driver must be this repo's build (`CONFIG_MORSE_USER_ACCESS` off,
+  patches 0001 and 0002). Without 0002 the Pi freezes within seconds once
+  both dongles carry traffic (dmesg: "yaps packet leak").
 
 ## How to run
 

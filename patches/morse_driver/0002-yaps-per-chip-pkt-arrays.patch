@@ -1,0 +1,122 @@
+From: Mimohl project
+Subject: [PATCH] morse: keep YAPS transfer arrays per chip, not module-wide
+
+to_chip_pkts[] and from_chip_pkts[] in yaps.c were file-scope statics,
+so every chip the module drives shared one set of TX/RX scratch slots.
+With two or more MM8108 USB dongles moving traffic at the same time,
+their work items overwrite each other's slots: the driver logs
+"yaps packet leak", frames get lost or freed twice, and the host locks up
+a few seconds later. Move both arrays into struct morse_yaps (allocated
+per chip in yaps_hw.c).
+
+Seen on hardware 2026-12-11: Pi 4, two VT-USB-AH-8108 dongles, one as AP
+and one as STA at 8 MHz with iperf3. Unpatched: "yaps packet leak" on
+both dongles, then a full freeze within ~20 s (repeatable). With this
+change: no leak messages, run completes.
+
+diff --git a/yaps.c b/yaps.c
+index 39f2959..5357521 100644
+--- a/yaps.c
++++ b/yaps.c
+@@ -24,16 +24,6 @@
+ /* This is a fail safe timeout */
+ #define CHIP_FULL_RECOVERY_TIMEOUT_MS 30
+ 
+-/* Defined as the most number of MPDUs per AMPDU */
+-#ifndef MAX_PKTS_PER_TX_TXN
+-#define MAX_PKTS_PER_TX_TXN	16
+-#endif
+-
+-/* 2 full AMPDUs (and also more than the number of RX pages in chip) */
+-#ifndef MAX_PKTS_PER_RX_TXN
+-#define MAX_PKTS_PER_RX_TXN	32
+-#endif
+-
+ #define MORSE_YAPS_DBG(_m, _f, _a...)		morse_dbg(FEATURE_ID_YAPS, _m, _f, ##_a)
+ #define MORSE_YAPS_INFO(_m, _f, _a...)		morse_info(FEATURE_ID_YAPS, _m, _f, ##_a)
+ #define MORSE_YAPS_WARN(_m, _f, _a...)		morse_warn(FEATURE_ID_YAPS, _m, _f, ##_a)
+@@ -42,10 +32,6 @@
+ #define MORSE_YAPS_DBG_RATELIMITED(_m, _f, _a...)		\
+ 	morse_dbg_ratelimited(FEATURE_ID_YAPS, _m, _f, ##_a)
+ 
+-/* Used to communicate with lower yaps_hw layer */
+-static struct morse_yaps_pkt to_chip_pkts[MAX_PKTS_PER_TX_TXN];
+-static struct morse_yaps_pkt from_chip_pkts[MAX_PKTS_PER_RX_TXN];
+-
+ /* Mappings between sk_buff, skbq and yaps */
+ static struct morse_skbq *skbq_yaps_tc_q_from_aci(struct morse *mors, int aci)
+ {
+@@ -331,16 +317,16 @@ static int morse_yaps_tx(struct morse_yaps *yaps, struct morse_skbq *mq)
+ 			tc_queue = MORSE_YAPS_TX_Q;
+ 			break;
+ 		}
+-		to_chip_pkts[tc_pkt_idx].tc_queue = tc_queue;
+-		to_chip_pkts[tc_pkt_idx].skb = pfirst;
++		yaps->to_chip_pkts[tc_pkt_idx].tc_queue = tc_queue;
++		yaps->to_chip_pkts[tc_pkt_idx].skb = pfirst;
+ 		tc_pkt_idx++;
+ 	}
+ 
+-	ret = yaps->ops->write_pkts(yaps, to_chip_pkts, tc_pkt_idx, &num_pkts_sent);
++	ret = yaps->ops->write_pkts(yaps, yaps->to_chip_pkts, tc_pkt_idx, &num_pkts_sent);
+ 
+ 	/* Move sent packets to done queue and update stats */
+ 	for (i = 0; i < num_pkts_sent; ++i) {
+-		switch (to_chip_pkts[i].tc_queue) {
++		switch (yaps->to_chip_pkts[i].tc_queue) {
+ 		case MORSE_YAPS_CMD_Q:
+ 			mors->debug.page_stats.cmd_tx++;
+ 			break;
+@@ -455,7 +441,7 @@ static bool morse_yaps_rx_handler(struct morse_yaps *yaps)
+ 	int num_pks_received;
+ 
+ 	ret =
+-	    yaps->ops->read_pkts(yaps, from_chip_pkts, ARRAY_SIZE(from_chip_pkts),
++	    yaps->ops->read_pkts(yaps, yaps->from_chip_pkts, ARRAY_SIZE(yaps->from_chip_pkts),
+ 				 &num_pks_received);
+ 	if (ret && ret != -EAGAIN) {
+ 		MORSE_YAPS_ERR(yaps->mors, "YAPS read_pkts fail: %d", ret);
+@@ -466,8 +452,8 @@ static bool morse_yaps_rx_handler(struct morse_yaps *yaps)
+ 		yaps->mors->debug.page_stats.rx_empty++;
+ 
+ 	for (i = 0; i < num_pks_received; ++i) {
+-		morse_yaps_read_pkt(yaps, from_chip_pkts[i].skb);
+-		from_chip_pkts[i].skb = NULL;
++		morse_yaps_read_pkt(yaps, yaps->from_chip_pkts[i].skb);
++		yaps->from_chip_pkts[i].skb = NULL;
+ 	}
+ 
+ exit:
+diff --git a/yaps.h b/yaps.h
+index 04902df..23b686f 100644
+--- a/yaps.h
++++ b/yaps.h
+@@ -54,6 +54,15 @@ struct morse_yaps_pkt {
+ 	};
+ };
+ 
++/* Most MPDUs per AMPDU */
++#ifndef MAX_PKTS_PER_TX_TXN
++#define MAX_PKTS_PER_TX_TXN	16
++#endif
++/* 2 full AMPDUs (and also more than the number of RX pages in chip) */
++#ifndef MAX_PKTS_PER_RX_TXN
++#define MAX_PKTS_PER_RX_TXN	32
++#endif
++
+ struct morse_yaps {
+ 	struct morse *mors;
+ 	struct morse_yaps_hw_aux_data *aux_data;
+@@ -77,6 +86,12 @@ struct morse_yaps {
+ 
+ 	u8 flags;
+ 
++	/* Per-chip scratch arrays for one TX / RX transaction. These were
++	 * module-wide statics, shared (and raced on) by every chip.
++	 */
++	struct morse_yaps_pkt to_chip_pkts[MAX_PKTS_PER_TX_TXN];
++	struct morse_yaps_pkt from_chip_pkts[MAX_PKTS_PER_RX_TXN];
++
+ 	/**
+ 	 * @finish: Chip interface is stopping, new work should not be enqueued.
+ 	 */

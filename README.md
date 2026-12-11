@@ -68,6 +68,7 @@ sudo mimohl-status
 - The vendor driver builds as-is for Pi kernels 6.12 and 6.18 (no kernel rebuild).
 - Built with `CONFIG_MORSE_USER_ACCESS`, only the first dongle probes. We build without it.
 - A module-wide beacon IRQ mask lets one AP going down stop the others' beacons. Patched.
+- The YAPS USB transfer arrays were module-wide too: two dongles under traffic corrupt each other's packets ("yaps packet leak") and lock up the host. Patched (0002), confirmed on hardware.
 - Driver module options are shared by all dongles: never set a MAC suffix; BCF comes per dongle from OTP.
 - Four dongles at full TX power can exceed the Pi 4's 1.2 A USB budget. Use a powered hub.
 

@@ -82,7 +82,8 @@ WPA=${WPA:-wpa_supplicant_s1g}
 WPACLI=${WPACLI:-wpa_cli_s1g}
 MORSE_CLI=${MORSE_CLI:-morse_cli}
 NS=dongle-dut
-SSID=dongle-test
+SSID_BASE=dongle-test
+SSID=$SSID_BASE
 PASS=dongle-test-$(hostname)
 CTRL=/run/dongle-test
 GOLD_IP=$NET.1 DUT_IP=$NET.2
@@ -166,8 +167,15 @@ ap_stop() {
 dut_out_of_ns() {
 	wpa_stop
 	if ip netns list | grep -qw "$NS"; then
-		local p; for p in $(ip netns pids "$NS"); do kill "$p" 2>/dev/null; done
-		ip netns del "$NS"   # the DUT's wiphy returns to the main namespace
+		local p phy n
+		for p in $(ip netns pids "$NS"); do kill "$p" 2>/dev/null; done
+		# Move the wiphy back by hand: on the Pi, deleting the namespace left
+		# the DUT's radio stuck in it (invisible until replugged).
+		for n in $(ip netns exec "$NS" ls /sys/class/net 2>/dev/null); do
+			phy=$(ip netns exec "$NS" cat "/sys/class/net/$n/phy80211/name" 2>/dev/null) || continue
+			ip netns exec "$NS" iw phy "$phy" set netns 1 2>/dev/null
+		done
+		ip netns del "$NS"
 		sleep 1
 	fi
 	IN_NS=0
@@ -186,7 +194,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-ip netns list | grep -qw "$NS" && { ip netns del "$NS"; sleep 1; IF=$(iface_of_port "$USB_PORT" || true); }
+dut_out_of_ns   # leftover namespace from an aborted run
 mark start
 unmanage "$IF"; unmanage "$GIF"
 log "DUT $LABEL on USB $USB_PORT (${IF:-no interface}); golden on USB $GOLDEN_PORT ($GIF); results in $OUT"
@@ -196,7 +204,11 @@ kv golden_fw "$("$MORSE_CLI" -i "$GIF" version 2>&1 | sed -n 's/^FW Version: //p
 for v in IDLE_MA TX_MA TEMP_C NOTES; do [ -n "${!v:-}" ] && kv "manual_${v,,}" "${!v}"; done
 
 # ---------------------------------------------------------------- helpers
-mc() { if [ "$IN_NS" = 1 ]; then D "$MORSE_CLI" -i "$IF" "$@" 2>&1; else "$MORSE_CLI" -i "$IF" "$@" 2>&1; fi; }
+# morse_cli fails with "Network is down" unless the interface is up.
+mc() {
+	if [ "$IN_NS" = 1 ]; then D ip link set "$IF" up 2>/dev/null; D "$MORSE_CLI" -i "$IF" "$@" 2>&1
+	else ip link set "$IF" up 2>/dev/null; "$MORSE_CLI" -i "$IF" "$@" 2>&1; fi
+}
 min_mbps() { local kvp; for kvp in $MIN_MBPS; do [ "${kvp%%:*}" = "$1" ] && { echo "${kvp#*:}"; return; }; done; echo 0; }
 ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 >= b+0)}'; }
 median() { sort -n | awk '{a[NR]=$1} END{if (NR) print a[int((NR+1)/2)]}'; }
@@ -219,10 +231,11 @@ need_if() {   # need_if <test>: SKIP when the DUT has no interface
 # Move the DUT into its own namespace, so golden<->DUT traffic must go over the air.
 dut_into_ns() {
 	[ "$IN_NS" = 1 ] && return 0
-	local phy
-	phy=$(cat "/sys/class/net/$IF/phy80211/name" 2>/dev/null) || return 1
+	local phy err
+	IF=$(iface_of_port "$USB_PORT" || true)
+	phy=$(cat "/sys/class/net/$IF/phy80211/name" 2>/dev/null) || { log "no wiphy for DUT interface '$IF'"; return 1; }
 	ip netns add "$NS" || return 1
-	iw phy "$phy" set netns name "$NS" || { ip netns del "$NS"; return 1; }
+	if ! err=$(iw phy "$phy" set netns name "$NS" 2>&1); then log "iw phy $phy set netns: $err"; ip netns del "$NS"; return 1; fi
 	IN_NS=1
 	D ip link set lo up
 	D ip link set "$IF" up
@@ -233,6 +246,8 @@ golden_ap() {
 	local bw=$1 ch=$2 op prim cfg=$OUT/hostapd-$1M-ch$2.conf t
 	case "$bw" in 1) op=68 prim=0 ;; 2) op=69 prim=1 ;; 4) op=70 prim=1 ;; 8) op=71 prim=1 ;; *) return 1 ;; esac
 	ap_stop
+	# New SSID per bandwidth: with one SSID/BSSID the DUT tried to rejoin on the old channel.
+	SSID=$SSID_BASE-${bw}M
 	mkdir -p "$CTRL-ap"; chmod 700 "$CTRL-ap"
 	cat > "$cfg" <<EOC
 interface=$GIF
@@ -361,7 +376,7 @@ t_info() {
 	kv driver_version "$(cat /sys/module/morse/version 2>/dev/null || modinfo -F version morse 2>/dev/null)"
 	kv bcf_param "$(cat /sys/module/morse/parameters/bcf 2>/dev/null)"
 	kv country_param "$(cat /sys/module/morse/parameters/country 2>/dev/null)"
-	if [[ "$fwv" != *"$EXPECT_FW"* ]]; then
+	if [[ "${fwv//_/.}" != *"$EXPECT_FW"* ]]; then   # firmware reports e.g. rel_mm8108_2_2_3_2026_Oct_13
 		res info FAIL "firmware '$fwv', expected *$EXPECT_FW*"
 	elif [[ "$hwv" != *"$EXPECT_HW"* ]]; then
 		res info FAIL "chip '$hwv', expected *$EXPECT_HW*"
@@ -384,11 +399,14 @@ t_reprobe() {
 		IF=''
 		for t in $(seq 300); do IF=$(iface_of_port "$USB_PORT") && break; sleep 0.1; done
 		if [ -n "$IF" ]; then
+			sleep 2; udevadm settle -t 5 2>/dev/null   # mimohl udev rules may rename wlanX -> hlN
+			IF=$(iface_of_port "$USB_PORT" || echo "$IF")
 			unmanage "$IF"
-			sleep 1
 			dt=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')
 			ge "$dt" "$worst" && worst=$dt
-			if mc health | grep -q success; then ok=$((ok + 1)); log "reprobe $i: up in ${dt}s as $IF"
+			local h=0
+			for t in 1 2 3 4 5; do mc health | grep -q success && { h=1; break; }; sleep 1; done
+			if [ "$h" = 1 ]; then ok=$((ok + 1)); log "reprobe $i: up in ${dt}s as $IF"
 			else log "reprobe $i: $IF up in ${dt}s but health check failed"; fi
 		else
 			log "reprobe $i: no interface within 30 s"
