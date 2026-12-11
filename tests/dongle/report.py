@@ -57,10 +57,10 @@ def main():
         sys.exit("no results under %s" % a.root)
 
     links = sorted({k.split("_")[0][4:] for r in runs for k in r if k.startswith("link") and k[4:5].isdigit()})
-    cols = ["label", "run", "overall", "usb_speed", "fw_version", "chip_mac", "reprobe_ok"]
+    cols = ["label", "run", "overall", "golden_port", "usb_port", "usb_speed", "fw_version", "chip_mac", "reprobe_ok"]
     metric = {}  # column -> "rssi" | "tput"
     for n in links:
-        for c, kind in (("scan_rssi_%s" % n, "rssi"), ("link%s_rssi" % n, "rssi"), ("link%s_golden_rssi" % n, "rssi"),
+        for c, kind in (("link%s_scan_rssi" % n, "rssi"), ("link%s_rssi" % n, "rssi"), ("link%s_golden_rssi" % n, "rssi"),
                         ("link%s_up_mbps" % n, "tput"), ("link%s_down_mbps" % n, "tput")):
             if any(c in r for r in runs):
                 cols.append(c)
