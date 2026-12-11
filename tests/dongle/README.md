@@ -10,6 +10,9 @@ the real baseline: `report.py` compares every dongle with the batch median
 (or with one you trust, `--ref nd01`), which matters more than the absolute
 limits.
 
+For running four links at once for hours (multi-dongle driver, lockups,
+4 MHz join), see [soak4.md](soak4.md).
+
 ## Setup: one Pi, golden + DUT
 
 ```
