@@ -425,7 +425,7 @@ t_reprobe() {
 t_link() {
 	need_if link || return
 	dut_into_ns || { res link FAIL "could not move the DUT into its own network namespace"; return; }
-	local l bw ch tag k scan rssi ping loss rtt sig gsig up down chj chbw chf floor why summary
+	local l bw ch tag scan rssi ping loss rtt sig gsig up down chj chbw chf floor why summary
 	for l in $LINKS; do
 		bw=${l%%:*}; ch=${l#*:}; tag=${bw}M; why=''
 		log "link $tag (ch $ch): golden AP up"
@@ -435,7 +435,7 @@ t_link() {
 		# RX check: median RSSI of the golden beacon over SCAN_N scans.
 		scan=$OUT/scan-$tag.txt; : > "$scan"
 		if wpa_start "scan-$tag" scan; then
-			for k in $(seq "$SCAN_N"); do
+			for _ in $(seq "$SCAN_N"); do
 				wcli scan >/dev/null; sleep "${SCAN_WAIT:-8}"
 				wcli scan_results >> "$scan"
 			done
