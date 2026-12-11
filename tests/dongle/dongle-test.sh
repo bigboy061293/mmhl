@@ -29,6 +29,7 @@
 #   PING_N       pings per link                        [50]
 #   PING_MAX_LOSS  max ping loss per link, %           [2]
 #   IPERF_S      seconds per iperf3 direction          [10]
+#   IPERF_PORT   iperf3 port for the test server       [5299]
 #   MIN_MBPS     "<bw>:<Mbps>" TCP floor per bandwidth ["1:1 2:2 4:4 8:6"]  [guess]
 #   SOAK_LINK    "<bw>:<ch>" for the soak              [last entry of LINKS]
 #   SOAK_S       soak length in seconds                [1800]
@@ -73,6 +74,8 @@ SCAN_N=${SCAN_N:-3}
 PING_N=${PING_N:-50}
 PING_MAX_LOSS=${PING_MAX_LOSS:-2}
 IPERF_S=${IPERF_S:-10}
+# Own port: installing iperf3 on Debian also enables a system server on 5201.
+IPERF_PORT=${IPERF_PORT:-5299}
 MIN_MBPS=${MIN_MBPS:-"1:1 2:2 4:4 8:6"}
 SOAK_LINK=${SOAK_LINK:-${LINKS##* }}
 SOAK_S=${SOAK_S:-1800}
@@ -283,7 +286,7 @@ EOC
 	"$HOSTAPD_CLI" -p "$CTRL-ap" -i "$GIF" status 2>/dev/null | grep -q '^state=ENABLED' || return 1
 	ip addr add "$GOLD_IP/24" dev "$GIF"
 	if [ -z "$SRV_PID" ] && command -v iperf3 >/dev/null; then
-		iperf3 -s -B "$GOLD_IP" > "$OUT/iperf3-server.log" 2>&1 &
+		iperf3 -s -p "$IPERF_PORT" -B "$GOLD_IP" > "$OUT/iperf3-server.log" 2>&1 &
 		SRV_PID=$!
 	fi
 	sleep 2   # a few beacons out
@@ -461,9 +464,9 @@ t_link() {
 		gsig=$(golden_hears)
 		up=skip; down=skip
 		if [ -n "$SRV_PID" ]; then
-			D iperf3 -c "$GOLD_IP" -t "$IPERF_S" -J > "$OUT/iperf-up-$tag.json" 2>&1
+			D iperf3 -c "$GOLD_IP" -p "$IPERF_PORT" -t "$IPERF_S" -J > "$OUT/iperf-up-$tag.json" 2>&1
 			up=$(iperf_mbps "$OUT/iperf-up-$tag.json")
-			D iperf3 -c "$GOLD_IP" -t "$IPERF_S" -R -J > "$OUT/iperf-down-$tag.json" 2>&1
+			D iperf3 -c "$GOLD_IP" -p "$IPERF_PORT" -t "$IPERF_S" -R -J > "$OUT/iperf-down-$tag.json" 2>&1
 			down=$(iperf_mbps "$OUT/iperf-down-$tag.json")
 		fi
 		kv "link${tag}_assoc_s" "$ASSOC_S"; kv "link${tag}_bw" "${chbw:-?}"; kv "link${tag}_freq_khz" "${chf:-?}"
@@ -498,7 +501,7 @@ t_soak() {
 	mark soak
 	D ping -D -i 1 "$GOLD_IP" > "$OUT/soak-ping.txt" 2>&1 &
 	local ping_pid=$!
-	D iperf3 -c "$GOLD_IP" --bidir -t "$SOAK_S" -i 10 -J > "$OUT/soak-iperf.json" 2>&1 &
+	D iperf3 -c "$GOLD_IP" -p "$IPERF_PORT" --bidir -t "$SOAK_S" -i 10 -J > "$OUT/soak-iperf.json" 2>&1 &
 	local ip_pid=$!
 	t0=$(date +%s)
 	echo "# t_s state dut_rssi golden_rssi soc_temp throttled" > "$OUT/soak-samples.txt"
