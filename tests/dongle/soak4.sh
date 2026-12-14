@@ -471,14 +471,20 @@ server_up() {   # (re)start link i's iperf3 server; prints its pid
 }
 traffic_loop() {   # runs in the background until END
 	local i=$1 end=$2 srv s
+	local fails=0
 	srv=$(server_up "$i"); sleep 1
 	while [ "$(now)" -lt "$end" ] && [ ! -e "$RUNDIR/stop" ]; do
 		SIF[i]=$(cat "$RUNDIR/sif$i" 2>/dev/null || echo "${SIF[i]}")
 		if [ "$(wstate "$i")" != COMPLETED ]; then sleep 5; continue; fi
 		s=$((end - $(now))); [ "$s" -gt "$CHUNK_S" ] && s=$CHUNK_S
 		[ "$s" -lt 10 ] && break
-		if ! iperf_chunk "$i" "$s" soak; then
-			echo "$(date '+%F %T') link$i: iperf3 chunk failed" >> "$OUT/events.log"
+		if iperf_chunk "$i" "$s" soak; then fails=0
+		else
+			fails=$((fails + 1))
+			echo "$(date '+%F %T') link$i: iperf3 chunk failed ($fails in a row)" >> "$OUT/events.log"
+			# associated but carrying nothing (seen: dongle hung, "HW restart failed"):
+			# ask the main loop to rebuild the link with a USB reset
+			[ "$fails" -ge 3 ] && touch "$RUNDIR/dead$i" && fails=0
 			kill -0 "$srv" 2>/dev/null || srv=$(server_up "$i")
 			sleep 5
 		fi
@@ -558,6 +564,15 @@ link_watch() {
 	[ "$PEER_DOWN" = 1 ] && return 0
 	local i t; t=$(now)
 	for i in $(seq 0 $((NL - 1))); do
+		if [ -e "$RUNDIR/dead$i" ]; then
+			rm -f "$RUNDIR/dead$i"
+			log "link$i: LINK DOWN (associated but 3 iperf3 runs in a row failed); USB-resetting both dongles and rebuilding"
+			sta_stop "$i"; ap_stop "$i"; ns_release "$i"
+			usb_reset "${APP[i]}"; p_usb_reset "${STP[i]}"
+			sleep 15
+			if link_up "$i"; then log "link$i: rebuilt"; start_ping "$i"; else log "link$i: rebuild failed; will retry"; fi
+			LDOWN[i]=''; continue
+		fi
 		if [ "$(wstate "$i")" = COMPLETED ]; then LDOWN[i]=''; continue; fi
 		[ -n "${LDOWN[i]:-}" ] || { LDOWN[i]=$t; continue; }
 		[ $((t - LDOWN[i])) -ge "$LINK_REBUILD_S" ] || continue
@@ -567,6 +582,9 @@ link_watch() {
 		else log "link$i: rebuild failed; will retry"; LDOWN[i]=$t; fi
 	done
 }
+# usb_reset <port>: re-enumerate one dongle (firmware reload), like a replug
+usb_reset() { local a=/sys/bus/usb/devices/$1/authorized; [ -w "$a" ] || return 0; echo 0 > "$a"; sleep 2; echo 1 > "$a"; }
+p_usb_reset() { PSH 'a=/sys/bus/usb/devices/$1/authorized; [ -w "$a" ] || exit 0; echo 0 > "$a"; sleep 2; echo 1 > "$a"' "$1"; }
 fetch_peer_logs() {
 	[ -n "$PEER" ] || return 0
 	PSH 'cd "$1" 2>/dev/null && tar -cf - . 2>/dev/null' "$PRUN/log" | tar -C "$OUT" -xf - 2>/dev/null

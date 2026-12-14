@@ -24,8 +24,9 @@ PROJECT_FLOOR = 1.5
 KERNEL_PATTERNS = [
     ("yaps packet leak", r"yaps packet leak"),
     ("HW restart", r"Restarting HW|HW restart|restart required|driver reset"),
+    ("USB read/cmd error", r"morse_usb_mem_read error|YAPS read_pkts fail|morse_usb_cmd error|timed out"),
     ("fw/bcf error", r"failsafe|Firmware .* not found|BCF .* not found|FW magic mismatch|secure boot failed|Chip ID read|morse_mac_create failed"),
-    ("morse cmd failed", r"morse_cmd.*failed|command .* timed? ?out"),
+    ("morse cmd failed", r"morse_cmd.*failed"),
     ("USB error", r"device descriptor read|not accepting address|unable to enumerate|over-current|reset high-speed USB device|cannot reset|MORSE_USB_RESET|USB disconnect"),
     ("under-voltage", r"Under-voltage|Undervoltage"),
     ("soft lockup", r"soft lockup|watchdog: BUG"),
@@ -255,7 +256,7 @@ def main():
         verdict.append(f"FAIL {len(crashes)} lockup/reboot(s): see {', '.join(os.path.basename(c) + '/crash' for c in crashes)}")
     if kern["yaps packet leak"]:
         verdict.append("FAIL 'yaps packet leak' is back: is patch 0002 installed?")
-    for k in ("HW restart", "soft lockup", "hung task", "oops/BUG/panic", "USB error"):
+    for k in ("HW restart", "USB read/cmd error", "soft lockup", "hung task", "oops/BUG/panic", "USB error"):
         if kern[k]:
             verdict.append(f"FAIL kernel: {kern[k]} x {k}")
 
