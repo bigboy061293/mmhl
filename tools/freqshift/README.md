@@ -35,6 +35,19 @@ that. Setting a channel does not transmit by itself.
   firmware. With patch 0003 the driver sees normal US channels, so this does not
   apply. Real output power off 902-928 MHz is still unmeasured.
 
+### Cabled results (2026-12-14, pi-2, 1-1.1 <-> 1-1.2, patch 0003)
+
+- Full power (22 dBm at 4/8 MHz, 24 dBm at 1 MHz, the module limits): one point per
+  window and width linked except 8 MHz at 936 MHz. 8 MHz ~15/15 Mbps, 4 MHz ~7.6/6.5,
+  1 MHz ~1.4/1.6 Mbps, flat from 864 to 940 MHz.
+- 10 dBm sweep, every US channel x 4 shifts (192 points, 850.5-947.5 MHz, 1/2/4/8 MHz):
+  all 192 associated, 188 passed traffic. Only 8 MHz at 936 MHz fails in both runs.
+  Throughput flat across the band; RSSI ~6 dB lower at 947 than at 851 MHz
+  (no BCF calibration off-band). The BCF "disabled" edge channels still associated
+  (firmware returns 0x8000 on set_channel, then retunes via the mac80211 path).
+- Isolation was only ~20-30 dB, not the 50 dB of pads: check pads/leakage before
+  relying on a cabled setup.
+
 ## Step 2: run a link on shifted channels (patch 0003)
 
 The driver, mac80211 and hostapd keep using normal US channels. Only the RF
@@ -75,7 +88,8 @@ active. Monitor mode (radiotap) shows the real RF frequency.
 
     # on the test Pi, keeps a backup of the current morse.ko
     sudo tools/freqshift/pi-driver-0003.sh install patches/morse_driver/0003-s1g-freq-shift-lab.patch
-    sudo tools/freqshift/cabled-link-test.sh 1-1.1 1-1.2      # cabled pair only
+    sudo tools/freqshift/cabled-link-test.sh 1-1.1 1-1.2      # cabled pair only, full power
+    sudo TXPOWER=10 BASE_S=15 CHECK_S=0 PLANS="8:12 8:28 ..." tools/freqshift/cabled-link-test.sh 1-1.1 1-1.2
     sudo tools/freqshift/pi-driver-0003.sh restore            # back to the exact previous build
 
 ## How the patch works

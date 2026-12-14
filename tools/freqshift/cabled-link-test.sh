@@ -4,7 +4,8 @@
 # NEVER run with antennas fitted: shifted channels fall in mobile bands.
 #
 #   sudo ./cabled-link-test.sh <ap_usb_port> <sta_usb_port> ["<shift_khz> ..."]
-#   env PLANS   "<bw>:<us_ch> ..." logical US channels per window ["8:28 4:24 1:37"]
+#   env TXPOWER fixed TX dBm on both radios [empty = full power]
+#       PLANS   "<bw>:<us_ch> ..." logical US channels per window ["8:28 4:24 1:37"]
 #       BASE_S / CHECK_S  passed to soak4 check [20 / 60]
 #       SOAK4   path of soak4.sh (PR 6 version) [~pi/dongle/soak4.sh]
 # Default shifts "-52000 -26000 0 20000" cover 850-948 MHz.
@@ -42,10 +43,11 @@ for s in $SHIFTS; do
 	for p in $PLANS; do
 		bw=${p%%:*}; ch=${p##*:}
 		rf=$(awk -v c="$ch" -v s="$s" 'BEGIN{printf "%.1f", 902 + c/2 + s/1000}')
-		printf 'LINK0="%s %s %s %s fs-ap fs-sta"\n' "$bw" "$ch" "$APP" "$STP" > "$W/link.conf"
-		out=$RES/shift${s}_bw${bw}
+		# PEER= : never drive another Pi, even if the soak config names one
+		printf 'PEER=\nLINK0="%s %s %s %s fs-ap fs-sta"\n' "$bw" "$ch" "$APP" "$STP" > "$W/link.conf"
+		out=$RES/shift${s}_bw${bw}_ch${ch}
 		echo "-- $bw MHz US ch $ch -> RF $rf MHz" | tee -a "$RES/summary.txt"
-		OUT_ROOT=$out BASE_S=$BASE_S CHECK_S=$CHECK_S TXPOWER= bash "$W/soak4.sh" check > "$out.log" 2>&1
+		PEER= OUT_ROOT=$out BASE_S=$BASE_S CHECK_S=$CHECK_S TXPOWER=${TXPOWER:-} bash "$W/soak4.sh" check > "$out.log" 2>&1
 		dmesg | grep -E 's1g_freq_shift|set_channel|txpower' | tail -5 >> "$out.log"
 		iw dev 2>/dev/null | grep -E 'Interface|txpower' >> "$out.log"
 		rep=$(find "$out" -name report.txt | head -1)
