@@ -11,7 +11,8 @@ In Thailand only **920-925 MHz** is open to this kind of radio without a licence
 (up to 500 mW EIRP). 880-915 and 925-960 MHz are mobile-network bands. Any
 other frequency must stay off the air: connect the two dongles with coax and
 attenuators, or put them in a shielded box, or get an NBTC experimental licence.
-The patch caps TX power at 10 dBm while a shift is active (`s1g_shift_max_dbm`).
+While shifted the radio runs at full module power (about 24.75 dBm) on every
+frequency; set `s1g_shift_max_dbm` to add a ceiling if you want one.
 
 ## Step 1: does the firmware accept the frequency? (no patch needed)
 
@@ -51,7 +52,8 @@ active. Monitor mode (radiotap) shows the real RF frequency.
 ## Step 3: cabled test
 
 1. Two dongles, SMA coax between them with 60 dB or more of fixed attenuation
-   (for example 2 x 30 dB). Never connect two dongles directly.
+   (for example 2 x 30 dB). At full power (~25 dBm) the first attenuator must
+   be rated for at least 1 W. Never connect two dongles directly.
 2. Same `s1g_freq_shift` on both ends, reboot or reload the driver.
 3. Bring the link up as usual (US channel in hostapd), run iperf3 for 60 s.
 4. Confirm the real RF frequency with an SDR (an RTL-SDR covers 850-950 MHz) on

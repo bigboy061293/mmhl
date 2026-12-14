@@ -14,10 +14,11 @@ the same shift.
   options morse s1g_freq_shift=-52000               (all chips: US ch -> -52 MHz)
   options morse s1g_freq_shift=0c:bf:74:00:00:01=-52000,26000
                                                     (per MAC, bare number = default)
-  options morse s1g_shift_max_dbm=10                (TX ceiling while shifted)
+  options morse s1g_shift_max_dbm=10                (optional TX ceiling while shifted)
 
-Shift range is limited to +/-100 MHz. While a shift is active TX power is
-capped (default 10 dBm) and the driver logs a warning. Default: no shift,
+Shift range is limited to +/-100 MHz. TX power is not reduced by the shift:
+the radio runs at the module maximum (~24.75 dBm) unless s1g_shift_max_dbm
+is set. The driver logs a warning when a shift is active. Default: no shift,
 behaviour unchanged.
 
 Lab use only. Outside 920-925 MHz the radio is not allowed to transmit over
@@ -109,10 +110,10 @@ index 499164a..3d8eb8a 100644
  
  		MORSE_HWSCAN_DBG(mors, "[%d] : %08x (freq: %u khz, bw: %d, pwr_idx: %d)\n", i,
 diff --git a/mac.c b/mac.c
-index 77e9c7f..84676a8 100644
+index 77e9c7f..3c18e14 100644
 --- a/mac.c
 +++ b/mac.c
-@@ -144,6 +144,89 @@ static enum morse_mac_mcs10_mode mcs10_mode __read_mostly = MCS10_MODE_DISABLED;
+@@ -144,6 +144,94 @@ static enum morse_mac_mcs10_mode mcs10_mode __read_mostly = MCS10_MODE_DISABLED;
  module_param(mcs10_mode, uint, 0644);
  MODULE_PARM_DESC(mcs10_mode, "MCS10 mode");
  
@@ -128,10 +129,15 @@ index 77e9c7f..84676a8 100644
 +MODULE_PARM_DESC(s1g_freq_shift,
 +		 "RF frequency shift in kHz, or MAC=kHz list (lab use only, default none)");
 +
-+/* TX power ceiling (dBm) applied whenever a shift is active */
-+static int s1g_shift_max_dbm __read_mostly = 10;
++/*
++ * Optional TX power ceiling (dBm) while a shift is active. 0 = no extra cap:
++ * the radio runs at the module maximum (BCF tag 0x01, about 24.75 dBm),
++ * whatever the RF frequency.
++ */
++static int s1g_shift_max_dbm __read_mostly;
 +module_param(s1g_shift_max_dbm, int, 0644);
-+MODULE_PARM_DESC(s1g_shift_max_dbm, "TX power ceiling in dBm while s1g_freq_shift is active");
++MODULE_PARM_DESC(s1g_shift_max_dbm,
++		 "Optional TX ceiling in dBm while s1g_freq_shift is active (0 = none, module max)");
 +
 +#define MORSE_SHIFT_MIN_KHZ	(-100000)
 +#define MORSE_SHIFT_MAX_KHZ	(100000)
@@ -194,7 +200,7 @@ index 77e9c7f..84676a8 100644
 +	mors->freq_shift_resolved = true;
 +	if (mors->freq_shift_khz)
 +		MORSE_WARN(mors,
-+			   "s1g_freq_shift: RF = channel %+d kHz, TX power capped at %d dBm. Lab use only: keep this radio cabled or shielded\n",
++			   "s1g_freq_shift: RF = channel %+d kHz, TX ceiling %d dBm (0 = module max). Lab use only: keep this radio cabled or shielded\n",
 +			   mors->freq_shift_khz, s1g_shift_max_dbm);
 +	return mors->freq_shift_khz;
 +}
@@ -202,7 +208,7 @@ index 77e9c7f..84676a8 100644
  /* Enable/Disable channel survey */
  static bool enable_survey __read_mostly = ENABLE_SURVEY_DEFAULT;
  module_param(enable_survey, bool, 0644);
-@@ -2825,7 +2908,8 @@ static int set_hw_ignored_s1g_channels(struct ieee80211_hw *hw)
+@@ -2825,7 +2913,8 @@ static int set_hw_ignored_s1g_channels(struct ieee80211_hw *hw)
  
  	for (i = 0; i < disabled_count; i++) {
  		struct morse_cmd_disabled_channel_entry *channel = &resp->channels[i];
@@ -212,17 +218,17 @@ index 77e9c7f..84676a8 100644
  		u32 bw_mhz = channel->bw_mhz;
  
  		if (bw_mhz) {
-@@ -3866,6 +3950,9 @@ s32 morse_mac_set_txpower(struct morse *mors, s32 power_mbm)
+@@ -3866,6 +3955,9 @@ s32 morse_mac_set_txpower(struct morse *mors, s32 power_mbm)
  
  	power_mbm = min(power_mbm, mors->tx_max_power_mbm);
  
-+	if (morse_mac_freq_shift_khz(mors))
++	if (s1g_shift_max_dbm > 0 && morse_mac_freq_shift_khz(mors))
 +		power_mbm = min(power_mbm, DBM_TO_MBM(s1g_shift_max_dbm));
 +
  	/*
  	 * Make sure power does not exceed mac80211's max TX power. Compare values in dBm instead
  	 * of MBm to avoid truncation if power has been set by other means (e.g. regulatory rule,
-@@ -6285,7 +6372,8 @@ morse_mac_rx_status(struct morse *mors,
+@@ -6285,7 +6377,8 @@ morse_mac_rx_status(struct morse *mors,
  	u8 mcs_index;
  	u8 nss_index;
  	enum dot11_bandwidth bw_idx;
