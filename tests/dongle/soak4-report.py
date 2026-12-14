@@ -24,8 +24,9 @@ PROJECT_FLOOR = 1.5
 KERNEL_PATTERNS = [
     ("yaps packet leak", r"yaps packet leak"),
     ("HW restart", r"Restarting HW|HW restart|restart required|driver reset"),
+    ("USB read/cmd error", r"morse_usb_mem_read error|YAPS read_pkts fail|morse_usb_cmd error|timed out"),
     ("fw/bcf error", r"failsafe|Firmware .* not found|BCF .* not found|FW magic mismatch|secure boot failed|Chip ID read|morse_mac_create failed"),
-    ("morse cmd failed", r"morse_cmd.*failed|command .* timed? ?out"),
+    ("morse cmd failed", r"morse_cmd.*failed"),
     ("USB error", r"device descriptor read|not accepting address|unable to enumerate|over-current|reset high-speed USB device|cannot reset|MORSE_USB_RESET|USB disconnect"),
     ("under-voltage", r"Under-voltage|Undervoltage"),
     ("soft lockup", r"soft lockup|watchdog: BUG"),
@@ -94,6 +95,8 @@ def main():
     kern = {name: 0 for name, _ in KERNEL_PATTERNS}
     kern_first = {}
     crashes = []
+    peer_reboots = []
+    rebuilds = {}
     print(f"Run {os.path.basename(run)}: {len(segs)} segment(s)")
     for s in segs:
         meta = read_env(os.path.join(s, "meta.env"))
@@ -122,9 +125,27 @@ def main():
             c[1] += txt.count("no answer yet")
         for f in glob.glob(os.path.join(s, "wpa-L*-*.log")):
             i = int(re.search(r"wpa-L(\d+)", f).group(1))
-            disc[i] = disc.get(i, 0) + open(f, errors="replace").read().count("CTRL-EVENT-DISCONNECTED")
-        klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt")]
+            # skip our own teardown (AP or station going down, reason=3) at the end
+            td = fnum(meta.get("teardown_epoch"))
+            for ln in open(f, errors="replace"):
+                if "CTRL-EVENT-DISCONNECTED" not in ln:
+                    continue
+                ts = fnum(ln.split(":", 1)[0])
+                if "reason=3" in ln and (td is None or ts is None or ts >= td - 3):
+                    continue
+                disc[i] = disc.get(i, 0) + 1
+        klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt"),
+                 os.path.join(s, "peer-kmsg.txt")]
         klogs += glob.glob(os.path.join(s, "crash", "pstore*", "*"))
+        klogs += glob.glob(os.path.join(s, "peer-crash-*", "*"))
+        ev = os.path.join(s, "events.log")
+        if os.path.exists(ev):
+            for ln in open(ev, errors="replace"):
+                if "PEER REBOOTED" in ln:
+                    peer_reboots.append(f"{os.path.basename(s)}: {ln.strip()}")
+                m = re.search(r"link(\d+): LINK DOWN", ln)
+                if m:
+                    rebuilds[int(m.group(1))] = rebuilds.get(int(m.group(1)), 0) + 1
         seen = set()
         for f in klogs:
             if not os.path.isfile(f):
@@ -140,6 +161,8 @@ def main():
         t1 = fnum(p[-1]["epoch"]) if p else None
         dur = (t1 - t0) / 3600 if t0 and t1 else 0
         line = f"  {os.path.basename(s)}: {state:7s} {hhmm(t0)} -> {hhmm(t1)} ({dur:.2f} h), links up {meta.get('links_up', '?')}/{meta.get('links', '?')}"
+        pw = [f"L{m.group(1)} {v}" for k, v in sorted(meta.items()) if (m := re.fullmatch(r"link(\d+)_txpower_dbm", k))]
+        line += ("\n      TX power (dBm): " + "; ".join(pw)) if pw else f", TX power {meta.get('txpower', 'default')}"
         if state == "crash":
             ci = read_env(os.path.join(s, "crash", "info.env"))
             pst = glob.glob(os.path.join(s, "crash", "pstore*", "*"))
@@ -147,7 +170,9 @@ def main():
             crashes.append(s)
         print(line)
 
-    print(f"\nLockups / unexpected reboots during the run: {len(crashes)}")
+    print(f"\nLockups / unexpected reboots during the run: {len(crashes)} on this Pi, {len(peer_reboots)} on the partner Pi")
+    for ln in peer_reboots:
+        print("  " + ln)
 
     print("\nLinks (Mbps are up+down of a bidirectional TCP test, per 10 s interval):")
     hdr = f"{'L':>2} {'link':24s} {'join':14s} {'alone':>6s} {'togeth':>6s} {'ratio':>5s} {'worst':>6s} {'<floor':>7s} {'<1.5':>6s} {'ping':>6s} {'disc':>4s} {'rssi box/ptnr':>13s}"
@@ -188,6 +213,8 @@ def main():
             verdict.append(f"WARN link{i}: together only {ratio:.0%} of alone (co-located interference or USB/CPU limit)")
         if loss is not None and loss > 1:
             verdict.append(f"FAIL link{i}: ping loss {loss:.2f}%")
+        if rebuilds.get(i):
+            verdict.append(f"FAIL link{i}: down for 90 s+ and rebuilt {rebuilds[i]} time(s) (events.log)")
         if disc.get(i, 0):
             verdict.append(f"WARN link{i}: {disc[i]} disconnects")
 
@@ -210,13 +237,26 @@ def main():
         verdict.append(f"WARN MemAvailable fell from {mem[0] / 1024:.0f} to {mem[-1] / 1024:.0f} MB (leak?)")
     if usb and min(usb) < max(usb):
         verdict.append("FAIL a dongle dropped off USB during the run")
+    pthr = [int(r["peer_throttled"], 16) for r in pis if (r.get("peer_throttled") or "").startswith("0x")]
+    ptemps = [fnum(r.get("peer_soc_c")) for r in pis if fnum(r.get("peer_soc_c")) is not None]
+    pusb = [fnum(r.get("peer_usb_dongles")) for r in pis if fnum(r.get("peer_usb_dongles")) is not None]
+    if pthr:
+        puv = sum(1 for t in pthr if t & 0x1)
+        print(f"Partner Pi: max SoC {fmt(max(ptemps) if ptemps else None)} C; under-voltage in {puv}/{len(pthr)} samples "
+              f"(ever: {'yes' if any(t & 0x10000 for t in pthr) else 'no'}); dongles on USB {fmt(min(pusb) if pusb else None, 0)}-{fmt(max(pusb) if pusb else None, 0)}")
+        if puv or any(t & 0x10000 for t in pthr):
+            verdict.append("FAIL partner Pi under-voltage seen: fix its power first")
+        if pusb and min(pusb) < max(pusb):
+            verdict.append("FAIL a dongle dropped off USB on the partner Pi")
+    if peer_reboots:
+        verdict.append(f"FAIL {len(peer_reboots)} partner Pi lockup/reboot(s): see peer-crash-*/")
     if uv_now or uv_ever:
         verdict.append("FAIL Pi under-voltage seen: fix power (powered hub / 5.1 V 3 A PSU) before trusting the rest")
     if crashes:
         verdict.append(f"FAIL {len(crashes)} lockup/reboot(s): see {', '.join(os.path.basename(c) + '/crash' for c in crashes)}")
     if kern["yaps packet leak"]:
         verdict.append("FAIL 'yaps packet leak' is back: is patch 0002 installed?")
-    for k in ("HW restart", "soft lockup", "hung task", "oops/BUG/panic", "USB error"):
+    for k in ("HW restart", "USB read/cmd error", "soft lockup", "hung task", "oops/BUG/panic", "USB error"):
         if kern[k]:
             verdict.append(f"FAIL kernel: {kern[k]} x {k}")
 

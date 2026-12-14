@@ -39,6 +39,24 @@ Four links = 8 dongles.
 - The kernel sees 8 dongles, twice as many as the real box. That makes it a
   harder test of the driver, which is what we want here.
 
+## Two Pis (recommended once you have them)
+
+Put the 4 box radios on Pi A and the 4 partners on Pi B, so each link goes Pi
+to Pi over the air and each Pi carries 4 dongles, like the real box. Pi A runs
+the script and drives Pi B over SSH:
+
+- Pi B: copy `soak4.sh`, run `sudo ~/dongle/soak4.sh prep`, reboot. It needs
+  passwordless sudo for `pi`.
+- Pi A: its `pi` user needs an SSH key that Pi B accepts
+  (`ssh-keygen -t ed25519` on A, then append `~/.ssh/id_ed25519.pub` to B's
+  `~/.ssh/authorized_keys`).
+- On Pi A: `sudo PEER=pi@<Pi B address> ~/dongle/soak4.sh learn`. It asks for
+  each box dongle on A and each partner on B, and writes `PEER=` into the
+  conf. `check`, `start`, `status`, `stop` then work as below, all on Pi A.
+- If Pi B locks up, its own prep reboots it; Pi A logs `PEER REBOOTED`,
+  saves B's previous kernel log and pstore in `segNN/peer-crash-N/`, and
+  rejoins the links. B's live kernel log is `segNN/peer-kmsg.txt`.
+
 ## What you need
 
 - **Powered USB hubs.** 8 dongles at full TX need about 2.5 A; the Pi 4 gives
@@ -73,7 +91,8 @@ sudo reboot
 
 `prep` makes a lockup leave evidence and recover by itself:
 
-- kernel soft lockup, hung task or oops -> panic -> reboot after 10 s;
+- hung task or oops -> panic -> reboot after 10 s (the Pi kernel has no
+  soft-lockup detector, so a CPU stuck in the driver is left to the watchdog);
 - hardware watchdog (15 s), for the silent freeze where the kernel cannot
   even panic;
 - ramoops: the kernel log survives the reset in RAM and is saved to
@@ -158,7 +177,39 @@ count), `ping-L<i>.txt`, `kmsg.txt` (live kernel log), `hostapd-L<i>-p*.log`,
 Put them after `sudo`, e.g. `sudo RATE=2M ~/dongle/soak4.sh start 4`: `PLAN` (for `learn`), `CHUNK_S` (iperf3 run
 length, 300), `RATE` (cap per direction per link, e.g. `RATE=2M` for a
 link-budget test closer to real use; default flat out), `BASE_S` (30),
-`CHECK_S` (120), `MAX_REBOOTS` (6).
+`CHECK_S` (120), `MAX_REBOOTS` (6), `TXPOWER` (dBm on every radio, e.g.
+`TXPOWER=5`; default = the driver's regulatory maximum, about 19-21 dBm).
+
+### Radios close together: lower the TX power
+
+With side A's four antennas a few cm apart, each box radio's transmitter
+lands in its neighbours' receivers at a very high level and can saturate them,
+even on another channel. `TXPOWER` sets a fixed power on every radio
+(`iw dev <if> set txpower fixed`; the driver keeps it across channel changes).
+Lowering it also weakens each link, so check the `rssi` column of the
+report: aim for links around -50 to -65 dBm, and move side B closer if they
+fall below about -75 dBm. Compare runs at default and at e.g. `TXPOWER=5`:
+if `ratio` (together ÷ alone) improves, the radios were desensing each other.
+
+Measured 2026-12-14, two dongles on the same hub, 8 MHz ch 44, both at the
+same power (signal each way): 19 dBm (default) -34/-34, 10 dBm -47/-47,
+5 dBm -54/-53, 3 dBm -56/-59, 0 dBm -59/-62. The 13 dB drop for the first
+9 dB of power cut shows the receivers were compressed at full power. 0 dBm
+is the floor; the power only applies once the radio is on a channel (AP up
+or station joined).
+
+2-link check on the Pi the same day (bidirectional TCP, alone / together):
+
+| Link | Default power | 5 dBm |
+|---|---|---|
+| 8 MHz ch 44 | 25.6 / 26.0 Mbps, -40/-44 dBm, MCS 8-9 | 14.9 / 14.6 Mbps, -56/-57 dBm, MCS 4-5 |
+| 4 MHz ch 24 | 11.1 / 10.2 Mbps, -31/-31 dBm | 13.2 / 13.7 Mbps, -42/-42 dBm |
+
+The 4 MHz link was overloaded at its default 22 dBm (and gained 20 % at
+5 dBm); the 8 MHz link (default 19 dBm) lost 40 % at 5 dBm. So set the power
+per link, as a 7th field in `/etc/mimohl/soak4.conf`, e.g.
+`LINK0="8 44 1-1.1 1-1.2 boxA ptnrA 10"` and `LINK1="4 24 1-1.3 1-1.4 boxB ptnrB 5"`.
+`TXPOWER` applies to links without one.
 `start` saves them in `/etc/mimohl/soak4.env`, so they also apply after a
 lockup reboot.
 
