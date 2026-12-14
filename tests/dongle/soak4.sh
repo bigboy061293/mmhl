@@ -16,6 +16,12 @@
 # the air. 4 links = 8 dongles. Each link has its own channel and width
 # (PLAN), its own SSID, subnet 10.10.<30+i>.0/24 and iperf3 port 5310+i.
 #
+# Two Pis: put PEER=pi@<other Pi> in $CONF (or PEER=... before learn). Then
+# the box radios are on this Pi and the partners on PEER, driven over SSH
+# (key login + passwordless sudo on PEER). This Pi runs everything; PEER
+# only needs soak4.sh prep. A PEER reboot (lockup) is logged as
+# "PEER REBOOTED", its last kernel log is fetched and its links rejoined.
+#
 # Environment (defaults in brackets):
 #   PLAN       "<bw>:<ch>" per link, used by learn  ["8:44 4:24 2:10 1:5"]
 #   CHUNK_S    iperf3 run length; restarted back to back       [300]
@@ -47,6 +53,8 @@ WPA=${WPA:-wpa_supplicant_s1g}
 WPACLI=${WPACLI:-wpa_cli_s1g}
 MORSE_CLI=${MORSE_CLI:-morse_cli}
 RUNDIR=/run/soak4
+PEER=${PEER:-}
+PRUN=/var/tmp/soak4      # partner-side files when PEER is set (fetched at the end)
 SELF=$(readlink -f "$0")
 HERE=$(dirname "$SELF")
 RUN_USER=${SUDO_USER:-$(stat -c %U "$SELF")}
@@ -71,6 +79,27 @@ iface_of_port() {
 	local n
 	for n in /sys/bus/usb/devices/"$1":*/net/*; do [ -e "$n" ] && { basename "$n"; return 0; }; done
 	return 1
+}
+
+# ---- partner side: local, or on PEER over SSH
+SSHOPT=()
+ssh_setup() {
+	[ -n "$PEER" ] || return 0
+	mkdir -p "$RUNDIR"
+	local k
+	SSHOPT=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3
+		-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$RUN_HOME/.ssh/known_hosts"
+		-o ControlMaster=auto -o "ControlPath=$RUNDIR/ssh-%C" -o ControlPersist=120)
+	for k in "$RUN_HOME"/.ssh/id_ed25519 "$RUN_HOME"/.ssh/id_rsa; do [ -r "$k" ] && SSHOPT+=(-i "$k"); done
+}
+P() {   # run a command on the partner host as root
+	if [ -n "$PEER" ]; then ssh "${SSHOPT[@]}" "$PEER" "sudo -n $(printf '%q ' "$@")"
+	else "$@"; fi
+}
+PSH() { local scr=$1; shift; P bash -c "$scr" _ "$@"; }
+p_iface_of_port() { PSH 'for n in /sys/bus/usb/devices/"$1":*/net/*; do [ -e "$n" ] && { basename "$n"; exit 0; }; done; exit 1' "$1"; }
+p_usb_ports() {
+	PSH 'for d in /sys/bus/usb/devices/*; do [ -r "$d/idVendor" ] || continue; [ "$(cat "$d/idVendor")" = "$1" ] && [ "$(cat "$d/idProduct")" = "$2" ] && basename "$d"; done | sort -V' "$VID" "$PID"
 }
 
 # ================================================================ prep
@@ -151,10 +180,15 @@ EOF
 
 # ================================================================ learn
 cmd_learn() {
-	local n=0 i role label p before after t entries=() l
-	echo "Unplug ALL MM8108 dongles (Pi ports and hubs), then press Enter."
+	local n=0 i role label p before after t entries=() l lister
+	ssh_setup
+	if [ -n "$PEER" ]; then
+		P true || { echo "Cannot run sudo on $PEER over SSH (key login + passwordless sudo needed)" >&2; exit 1; }
+		echo "Two Pis: box radios go on THIS Pi, partners on $PEER."
+	fi
+	echo "Unplug ALL MM8108 dongles (Pi ports and hubs$( [ -n "$PEER" ] && echo ", on both Pis")), then press Enter."
 	read -r _
-	while [ -n "$(usb_ports)" ]; do echo "Still see: $(usb_ports | tr '\n' ' ')- unplug them, then Enter."; read -r _; done
+	while [ -n "$(usb_ports)$(p_usb_ports)" ]; do echo "Still see: $(usb_ports | tr '\n' ' ')$(p_usb_ports | tr '\n' ' ')- unplug them, then Enter."; read -r _; done
 	for l in $PLAN; do
 		for role in box partner; do
 			if [ "$role" = box ]; then
@@ -163,15 +197,22 @@ cmd_learn() {
 				printf 'Link %d: plug in its PARTNER radio (side B, 2-3 m away). Label: ' "$n"
 			fi
 			read -r label
-			before=$(usb_ports); p=''
+			[ -n "$label" ] || label=$role$n
+			if [ "$role" = box ]; then lister=usb_ports; else lister=p_usb_ports; fi
+			before=$($lister); p=''
 			for t in $(seq 60); do
-				after=$(usb_ports)
+				after=$($lister)
 				p=$(echo "$after" | grep -vxF -f <(echo "$before") | grep . | head -1)
 				[ -n "$p" ] && break; sleep 1
 			done
 			[ -n "$p" ] || { echo "No new dongle seen in 60 s. Start learn again." >&2; exit 1; }
-			for t in $(seq 30); do iface_of_port "$p" >/dev/null && break; sleep 1; done
-			echo "  -> $label on USB $p ($(iface_of_port "$p" || echo 'no interface yet'))"
+			if [ "$role" = box ]; then
+				for t in $(seq 30); do iface_of_port "$p" >/dev/null && break; sleep 1; done
+				echo "  -> $label on USB $p ($(iface_of_port "$p" || echo 'no interface yet'))"
+			else
+				for t in $(seq 30); do p_iface_of_port "$p" >/dev/null && break; sleep 1; done
+				echo "  -> $label on ${PEER:-this Pi} USB $p ($(p_iface_of_port "$p" || echo 'no interface yet'))"
+			fi
 			eval "${role}_p=\$p ${role}_l=\$label"
 		done
 		# shellcheck disable=SC2154
@@ -183,6 +224,8 @@ cmd_learn() {
 		echo "# soak4 links, written by 'soak4.sh learn' on $(date -Iseconds)."
 		echo "# LINK<i>=\"<bw MHz> <S1G ch> <box USB port> <partner USB port> <box label> <partner label>\""
 		echo "# Box = AP in the normal namespace; partner = station in namespace soak4-s<i>."
+		echo "# Optional 7th field: TX power in dBm for that link. PEER=user@host puts the partners on another Pi."
+		[ -n "$PEER" ] && echo "PEER=$PEER"
 		printf '%s\n' "${entries[@]}"
 	} > "$CONF"
 	echo; cat "$CONF"; echo "Saved $CONF. Next: sudo $0 check"
@@ -208,14 +251,16 @@ load_conf() {
 OUT=''
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$OUT/events.log"; }
 kv() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ')" >> "$OUT/meta.env"; }
-D() { local i=$1; shift; ip netns exec "${NSN[i]}" "$@"; }
-wcli() { "$WPACLI" -p "$RUNDIR/sta$1" -i "${SIF[$1]}" "${@:2}" 2>/dev/null; }
+D() { local i=$1; shift; P ip netns exec "${NSN[i]}" "$@"; }     # partner's namespace
+SRUN() { if [ -n "$PEER" ]; then echo "$PRUN"; else echo "$RUNDIR"; fi; }   # partner ctrl dir root
+SLOG() { if [ -n "$PEER" ]; then echo "$PRUN/log"; else echo "$OUT"; fi; }   # partner log dir
+wcli() { P "$WPACLI" -p "$(SRUN)/sta$1" -i "${SIF[$1]}" "${@:2}" 2>/dev/null; }
 wstate() { wcli "$1" status | sed -n 's/^wpa_state=//p'; }
 
-unmanage() {
+unmanage() {   # unmanage <if> [partner]
 	[ -n "${1:-}" ] || return 0
-	systemctl mask --runtime --now "mimohl-radio@$1.service" >/dev/null 2>&1 || true
-	command -v nmcli >/dev/null && nmcli dev set "$1" managed no >/dev/null 2>&1 || true
+	local scr='systemctl mask --runtime --now "mimohl-radio@$1.service" >/dev/null 2>&1; command -v nmcli >/dev/null && nmcli dev set "$1" managed no >/dev/null 2>&1; true'
+	if [ -n "${2:-}" ]; then PSH "$scr" "$1"; else bash -c "$scr" _ "$1"; fi
 }
 
 wait_dongles() {   # all configured ports present with interfaces (boot / replug)
@@ -225,7 +270,7 @@ wait_dongles() {   # all configured ports present with interfaces (boot / replug
 		for i in $(seq 0 $((NL - 1))); do
 			iface_of_port "${APP[i]}" >/dev/null || miss+=" ${APP[i]}(${APL[i]})"
 			# a partner already in its namespace is invisible here
-			ip netns list 2>/dev/null | grep -qw "${NSN[i]}" || iface_of_port "${STP[i]}" >/dev/null || miss+=" ${STP[i]}(${STL[i]})"
+			P ip netns list 2>/dev/null | grep -qw "${NSN[i]}" || p_iface_of_port "${STP[i]}" >/dev/null || miss+=" ${STP[i]}(${STL[i]})"
 		done
 		[ -z "$miss" ] && return 0
 		sleep 1
@@ -234,24 +279,27 @@ wait_dongles() {   # all configured ports present with interfaces (boot / replug
 }
 
 ns_release() {   # move a partner's wiphy back to the normal namespace and drop the ns
-	local i=$1 p n phy
-	ip netns list 2>/dev/null | grep -qw "${NSN[i]}" || return 0
-	for p in $(ip netns pids "${NSN[i]}" 2>/dev/null); do kill "$p" 2>/dev/null; done
+	# (runs on the partner host; the wiphy is moved by hand: deleting the
+	# namespace left the radio stuck in it on the Pi)
+	PSH 'ns=$1
+	ip netns list 2>/dev/null | grep -qw "$ns" || exit 0
+	for p in $(ip netns pids "$ns" 2>/dev/null); do kill "$p" 2>/dev/null; done
 	sleep 0.5
-	for n in $(ip netns exec "${NSN[i]}" ls /sys/class/net 2>/dev/null); do
-		phy=$(ip netns exec "${NSN[i]}" cat "/sys/class/net/$n/phy80211/name" 2>/dev/null) || continue
-		ip netns exec "${NSN[i]}" iw phy "$phy" set netns 1 2>/dev/null
+	for n in $(ip netns exec "$ns" ls /sys/class/net 2>/dev/null); do
+		phy=$(ip netns exec "$ns" cat "/sys/class/net/$n/phy80211/name" 2>/dev/null) || continue
+		ip netns exec "$ns" iw phy "$phy" set netns 1 2>/dev/null
 	done
-	ip netns del "${NSN[i]}" 2>/dev/null
+	ip netns del "$ns" 2>/dev/null; true' "${NSN[$1]}"
 }
 ns_take() {
 	local i=$1 phy err
-	SIF[i]=$(iface_of_port "${STP[i]}") || { log "link$i: partner ${STL[i]} on ${STP[i]} has no interface"; return 1; }
-	unmanage "${SIF[i]}"
-	phy=$(cat "/sys/class/net/${SIF[i]}/phy80211/name") || return 1
-	ip netns add "${NSN[i]}" || return 1
-	if ! err=$(iw phy "$phy" set netns name "${NSN[i]}" 2>&1); then log "link$i: iw phy $phy set netns: $err"; ip netns del "${NSN[i]}"; return 1; fi
+	SIF[i]=$(p_iface_of_port "${STP[i]}") || { log "link$i: partner ${STL[i]} on ${PEER:-this Pi} ${STP[i]} has no interface"; return 1; }
+	unmanage "${SIF[i]}" partner
+	phy=$(P cat "/sys/class/net/${SIF[i]}/phy80211/name") || return 1
+	P ip netns add "${NSN[i]}" || return 1
+	if ! err=$(P iw phy "$phy" set netns name "${NSN[i]}" 2>&1); then log "link$i: iw phy $phy set netns: $err"; P ip netns del "${NSN[i]}"; return 1; fi
 	D "$i" ip link set lo up; D "$i" ip link set "${SIF[i]}" up
+	echo "${SIF[i]}" > "$RUNDIR/sif$i"   # for the traffic loops (name can change after a PEER reboot)
 	set_txpower "$i" "${SIF[i]}" ns
 }
 
@@ -286,8 +334,8 @@ txpower_of() {   # txpower_of <if> [ns-index] -> "5.00" (dBm, as the driver repo
 ap_stop() { local i=$1; [ -n "${AP_PID[i]}" ] && kill "${AP_PID[i]}" 2>/dev/null && wait "${AP_PID[i]}" 2>/dev/null; AP_PID[i]=''; rm -f "$RUNDIR/ap$i/${AIF[i]}"; }
 sta_stop() {
 	local i=$1
-	[ -n "${WPA_PID[i]}" ] && kill "${WPA_PID[i]}" 2>/dev/null && wait "${WPA_PID[i]}" 2>/dev/null
-	WPA_PID[i]=''; D "$i" ip addr flush dev "${SIF[i]}" 2>/dev/null; rm -f "$RUNDIR/sta$i/${SIF[i]}"
+	[ -n "${WPA_PID[i]}" ] && P kill "${WPA_PID[i]}" 2>/dev/null && sleep 0.5
+	WPA_PID[i]=''; D "$i" ip addr flush dev "${SIF[i]}" 2>/dev/null; P rm -f "$(SRUN)/sta$i/${SIF[i]}"
 }
 
 ap_start() {   # ap_start <i> <prim> <tag>
@@ -331,16 +379,27 @@ EOC
 	"$HOSTAPD_CLI" -p "$RUNDIR/ap$i" -i "${AIF[i]}" status 2>/dev/null | grep -q '^state=ENABLED' || return 1
 	ip addr add "${APIP[i]}/24" dev "${AIF[i]}"
 }
-sta_start() {   # sta_start <i> <tag>
-	local i=$1 t
-	local cfg=$OUT/wpa-L$i.conf
-	mkdir -p "$RUNDIR/sta$i"; chmod 700 "$RUNDIR/sta$i"
+sta_start() {   # sta_start <i> <tag>: wpa_supplicant on the partner, detached
+	local i=$1 t ctl log cfg
+	ctl=$(SRUN)/sta$i; log=$(SLOG)/wpa-L$i-$2.log; cfg=$(SLOG)/wpa-L$i.conf
+	P mkdir -p "$ctl" "$(SLOG)"; P chmod 700 "$ctl"
 	printf 'ctrl_interface=%s\ncountry=%s\nnetwork={\n\tssid="soak4-L%s-%sM"\n\tkey_mgmt=SAE\n\tsae_password="%s"\n\tieee80211w=2\n}\n' \
-		"$RUNDIR/sta$i" "$COUNTRY" "$i" "${BW[i]}" "$PASS" > "$cfg"
-	D "$i" "$WPA" -D nl80211 -i "${SIF[i]}" -c "$cfg" -t >> "$OUT/wpa-L$i-$2.log" 2>&1 &
-	WPA_PID[i]=$!
-	for t in $(seq 50); do [ -S "$RUNDIR/sta$i/${SIF[i]}" ] && return 0; sleep 0.1; done
+		"$ctl" "$COUNTRY" "$i" "${BW[i]}" "$PASS" | P tee "$cfg" >/dev/null
+	WPA_PID[i]=$(PSH 'nohup ip netns exec "$1" "$2" -D nl80211 -i "$3" -c "$4" -t >> "$5" 2>&1 < /dev/null & echo $!' \
+		"${NSN[i]}" "$WPA" "${SIF[i]}" "$cfg" "$log")
+	for t in $(seq 30); do P test -S "$ctl/${SIF[i]}" && return 0; sleep 0.2; done
 	return 1
+}
+# p_rejoin <i>: partner side only (after a PEER reboot); AP keeps running.
+p_rejoin() {
+	local i=$1 t
+	WPA_PID[i]=''
+	ns_release "$i"; ns_take "$i" || return 1
+	sta_start "$i" rejoin || return 1
+	for t in $(seq 90); do [ "$(wstate "$i")" = COMPLETED ] && break; sleep 0.5; done
+	[ "$(wstate "$i")" = COMPLETED ] || return 1
+	D "$i" ip addr add "${STIP[i]}/24" dev "${SIF[i]}"
+	fix_txpower "$i" "${SIF[i]}" ns
 }
 
 # link_up <i>: bring link i up. If it will not join, retry, then try the
@@ -400,6 +459,7 @@ traffic_loop() {   # runs in the background until END
 	local i=$1 end=$2 srv s
 	srv=$(server_up "$i"); sleep 1
 	while [ "$(now)" -lt "$end" ] && [ ! -e "$RUNDIR/stop" ]; do
+		SIF[i]=$(cat "$RUNDIR/sif$i" 2>/dev/null || echo "${SIF[i]}")
 		if [ "$(wstate "$i")" != COMPLETED ]; then sleep 5; continue; fi
 		s=$((end - $(now))); [ "$s" -gt "$CHUNK_S" ] && s=$CHUNK_S
 		[ "$s" -lt 10 ] && break
@@ -416,6 +476,7 @@ sample() {   # one line per link + one Pi line; fsync so the last line survives 
 	local i t st rs as tr ar thr
 	t=$(now)
 	for i in $(seq 0 $((NL - 1))); do
+		if [ "$PEER_DOWN" = 1 ]; then echo "$t,$i,peer_down,,,,," >> "$OUT/samples.csv"; continue; fi
 		st=$(wstate "$i"); st=${st:-none}
 		rs=$(D "$i" iw dev "${SIF[i]}" link 2>/dev/null | awk '/signal:/{print $2; exit}')
 		tr=$(D "$i" iw dev "${SIF[i]}" link 2>/dev/null | sed -n 's/.*tx bitrate: *//p' | head -1 | tr ', ' ';_')
@@ -429,18 +490,68 @@ sample() {   # one line per link + one Pi line; fsync so the last line survives 
 		echo "$t,$i,$st,${rs:-},${as:-},${tr:-},${ar:-},$up" >> "$OUT/samples.csv"
 	done
 	thr=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
-	echo "$t,$(vcgencmd measure_temp 2>/dev/null | tr -dc '0-9.'),${thr:-},$(awk '/MemAvailable/{print $2}' /proc/meminfo),$(cut -d' ' -f1 /proc/loadavg),$(usb_ports | wc -l)" >> "$OUT/pi.csv"
+	local peer=','
+	if [ -n "$PEER" ] && [ "$PEER_DOWN" = 0 ]; then
+		peer=$(P sh -c 'printf "%s,%s,%s" "$(vcgencmd measure_temp | tr -dc 0-9.)" "$(vcgencmd get_throttled | cut -d= -f2)" "$(grep -l 325b /sys/bus/usb/devices/*/idVendor 2>/dev/null | wc -l)"' 2>/dev/null)
+	fi
+	[ -n "$peer" ] || peer=',,'
+	echo "$t,$(vcgencmd measure_temp 2>/dev/null | tr -dc '0-9.'),${thr:-},$(awk '/MemAvailable/{print $2}' /proc/meminfo),$(cut -d' ' -f1 /proc/loadavg),$(usb_ports | wc -l),$peer" >> "$OUT/pi.csv"
 	sync "$OUT/samples.csv" "$OUT/pi.csv" 2>/dev/null
 }
 
 BG_PIDS=''
+declare -a PING_PID
+start_ping() {
+	local i=$1
+	[ -n "${PING_PID[i]:-}" ] && kill "${PING_PID[i]}" 2>/dev/null
+	D "$i" ping -D -O -i 1 -W 1 "${APIP[i]}" >> "$OUT/ping-L$i.txt" 2>&1 &
+	PING_PID[i]=$!
+}
+PEER_BOOT='' PEER_DOWN=0 PEER_CRASHES=0
+start_peer_kmsg() {
+	[ -n "$PEER" ] || return 0
+	[ -n "${PEER_KMSG_PID:-}" ] && kill "$PEER_KMSG_PID" 2>/dev/null
+	P dmesg -w --time-format iso >> "$OUT/peer-kmsg.txt" 2>&1 &
+	PEER_KMSG_PID=$!
+}
+# peer_watch: called every sample. A changed boot id = PEER went down and came back.
+peer_watch() {
+	[ -n "$PEER" ] || return 0
+	local b i d
+	b=$(timeout 15 ssh "${SSHOPT[@]}" "$PEER" cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	if [ -z "$b" ]; then
+		[ "$PEER_DOWN" = 0 ] && log "PEER DOWN: $PEER not answering"
+		PEER_DOWN=1; return 0
+	fi
+	[ "$b" = "$PEER_BOOT" ] && { PEER_DOWN=0; return 0; }
+	PEER_CRASHES=$((PEER_CRASHES + 1)); PEER_DOWN=0; PEER_BOOT=$b
+	d=$OUT/peer-crash-$PEER_CRASHES
+	mkdir -p "$d"
+	log "PEER REBOOTED: $PEER up since $(P uptime -s); saving its previous boot's kernel log in $(basename "$d"), rejoining links"
+	P journalctl -k -b -1 --no-pager -o short-iso 2>/dev/null | tail -400 > "$d/prev-boot-kernel.txt"
+	PSH 'cd /var/lib/systemd/pstore 2>/dev/null && tar -cf - . 2>/dev/null' | tar -C "$d" -xf - 2>/dev/null
+	P vcgencmd get_throttled > "$d/throttled.txt" 2>&1
+	start_peer_kmsg
+	for i in $(seq 0 $((NL - 1))); do
+		if p_rejoin "$i"; then log "link$i: partner rejoined"; start_ping "$i"
+		else log "link$i: partner did NOT rejoin after PEER reboot"; fi
+	done
+}
+fetch_peer_logs() {
+	[ -n "$PEER" ] || return 0
+	PSH 'cd "$1" 2>/dev/null && tar -cf - . 2>/dev/null' "$PRUN/log" | tar -C "$OUT" -xf - 2>/dev/null
+	P rm -rf "$PRUN/log"
+}
 teardown() {
 	local i
 	[ -n "$OUT" ] && [ -d "$OUT" ] && kv teardown_epoch "$(now)"
 	touch "$RUNDIR/stop" 2>/dev/null
 	for p in $BG_PIDS; do kill "$p" 2>/dev/null; done
 	pkill -f "iperf3 -s -p 531[0-9] -B 10.10.3" 2>/dev/null
-	for i in $(seq 0 $((NL - 1))); do sta_stop "$i"; ap_stop "$i"; ns_release "$i"; [ -n "${AIF[i]}" ] && ip addr flush dev "${AIF[i]}" 2>/dev/null; done
+	for i in $(seq 0 $((NL - 1))); do kill "${PING_PID[i]:-}" 2>/dev/null; sta_stop "$i"; ap_stop "$i"; ns_release "$i"; [ -n "${AIF[i]}" ] && ip addr flush dev "${AIF[i]}" 2>/dev/null; done
+	kill "${PEER_KMSG_PID:-}" 2>/dev/null
+	fetch_peer_logs
+	[ -n "$PEER" ] && ssh "${SSHOPT[@]}" -O exit "$PEER" 2>/dev/null
 	wait 2>/dev/null
 	chown -R "$RUN_USER": "$OUT_ROOT" 2>/dev/null
 }
@@ -499,9 +610,21 @@ cmd_run() {   # cmd_run [check]
 	for i in $(seq 0 $((NL - 1))); do kv "link$i" "${BW[i]} MHz ch ${CH[i]} box ${APL[i]}@${APP[i]} partner ${STL[i]}@${STP[i]}"; done
 	echo "epoch,link,phase,up_mbps,down_mbps,retrans" > "$OUT/intervals.csv"
 	echo "epoch,link,state,sta_rssi,ap_rssi,sta_txrate,ap_txrate,box_if_present" > "$OUT/samples.csv"
-	echo "epoch,soc_c,throttled,memavail_kb,load1,usb_dongles" > "$OUT/pi.csv"
+	echo "epoch,soc_c,throttled,memavail_kb,load1,usb_dongles,peer_soc_c,peer_throttled,peer_usb_dongles" > "$OUT/pi.csv"
 	dmesg -w --time-format iso > "$OUT/kmsg.txt" 2>&1 &
 	BG_PIDS+=" $!"
+	ssh_setup
+	if [ -n "$PEER" ]; then
+		local t
+		for t in $(seq 60); do P true 2>/dev/null && break; sleep 5; done   # PEER may still be booting
+		P true || { log "PEER $PEER: no SSH + sudo; giving up"; exit 1; }
+		PEER_BOOT=$(P cat /proc/sys/kernel/random/boot_id)
+		kv peer "$PEER"; kv peer_kernel "$(P uname -r)"; kv peer_driver "$(P cat /sys/module/morse/version 2>/dev/null)"
+		P rm -rf "$PRUN/log"; P mkdir -p "$PRUN/log"
+		P systemctl stop 'mimohl-radio@*.service' >/dev/null 2>&1
+		start_peer_kmsg
+		log "two Pis: box radios here, partners on $PEER"
+	fi
 
 	systemctl stop 'mimohl-radio@*.service' >/dev/null 2>&1
 	for i in $(seq 0 $((NL - 1))); do ns_release "$i"; done   # leftovers from an aborted run
@@ -522,13 +645,13 @@ cmd_run() {   # cmd_run [check]
 	[ "$mode" = check ] && end=$(( $(now) + CHECK_S ))
 	log "all links together until $(date -d "@$end" '+%F %T')"
 	for i in $(seq 0 $((NL - 1))); do
-		D "$i" ping -D -O -i 1 -W 1 "${APIP[i]}" > "$OUT/ping-L$i.txt" 2>&1 &
-		BG_PIDS+=" $!"
+		start_ping "$i"
 		traffic_loop "$i" "$end" &
 		BG_PIDS+=" $!"
 	done
 	while [ "$(now)" -lt "$end" ] && [ ! -e "$RUNDIR/stop" ]; do
 		sleep 30 & wait $! 2>/dev/null
+		peer_watch
 		sample
 	done
 	log "segment finished"
@@ -582,6 +705,10 @@ case "$1" in
 	start) cmd_start "${2:-}" ;;
 	stop) cmd_stop ;;
 	status) cmd_status ;;
-	ports) for p in $(usb_ports); do echo "$p $(iface_of_port "$p" || echo -)"; done ;;
+	ports)
+		[ -r "$CONF" ] && { PEER=$(sed -n 's/^PEER=//p' "$CONF" | tr -d '"'); }
+		ssh_setup
+		echo "This Pi:"; for p in $(usb_ports); do echo "  $p $(iface_of_port "$p" || echo -)"; done
+		if [ -n "$PEER" ]; then echo "$PEER:"; for p in $(p_usb_ports); do echo "  $p $(p_iface_of_port "$p" || echo -)"; done; fi ;;
 	*) usage ;;
 esac

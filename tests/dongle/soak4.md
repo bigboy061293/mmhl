@@ -39,6 +39,24 @@ Four links = 8 dongles.
 - The kernel sees 8 dongles, twice as many as the real box. That makes it a
   harder test of the driver, which is what we want here.
 
+## Two Pis (recommended once you have them)
+
+Put the 4 box radios on Pi A and the 4 partners on Pi B, so each link goes Pi
+to Pi over the air and each Pi carries 4 dongles, like the real box. Pi A runs
+the script and drives Pi B over SSH:
+
+- Pi B: copy `soak4.sh`, run `sudo ~/dongle/soak4.sh prep`, reboot. It needs
+  passwordless sudo for `pi`.
+- Pi A: its `pi` user needs an SSH key that Pi B accepts
+  (`ssh-keygen -t ed25519` on A, then append `~/.ssh/id_ed25519.pub` to B's
+  `~/.ssh/authorized_keys`).
+- On Pi A: `sudo PEER=pi@<Pi B address> ~/dongle/soak4.sh learn`. It asks for
+  each box dongle on A and each partner on B, and writes `PEER=` into the
+  conf. `check`, `start`, `status`, `stop` then work as below, all on Pi A.
+- If Pi B locks up, its own prep reboots it; Pi A logs `PEER REBOOTED`,
+  saves B's previous kernel log and pstore in `segNN/peer-crash-N/`, and
+  rejoins the links. B's live kernel log is `segNN/peer-kmsg.txt`.
+
 ## What you need
 
 - **Powered USB hubs.** 8 dongles at full TX need about 2.5 A; the Pi 4 gives

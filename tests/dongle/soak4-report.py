@@ -94,6 +94,7 @@ def main():
     kern = {name: 0 for name, _ in KERNEL_PATTERNS}
     kern_first = {}
     crashes = []
+    peer_reboots = []
     print(f"Run {os.path.basename(run)}: {len(segs)} segment(s)")
     for s in segs:
         meta = read_env(os.path.join(s, "meta.env"))
@@ -131,8 +132,15 @@ def main():
                 if "reason=3" in ln and (td is None or ts is None or ts >= td - 3):
                     continue
                 disc[i] = disc.get(i, 0) + 1
-        klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt")]
+        klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt"),
+                 os.path.join(s, "peer-kmsg.txt")]
         klogs += glob.glob(os.path.join(s, "crash", "pstore*", "*"))
+        klogs += glob.glob(os.path.join(s, "peer-crash-*", "*"))
+        ev = os.path.join(s, "events.log")
+        if os.path.exists(ev):
+            for ln in open(ev, errors="replace"):
+                if "PEER REBOOTED" in ln:
+                    peer_reboots.append(f"{os.path.basename(s)}: {ln.strip()}")
         seen = set()
         for f in klogs:
             if not os.path.isfile(f):
@@ -157,7 +165,9 @@ def main():
             crashes.append(s)
         print(line)
 
-    print(f"\nLockups / unexpected reboots during the run: {len(crashes)}")
+    print(f"\nLockups / unexpected reboots during the run: {len(crashes)} on this Pi, {len(peer_reboots)} on the partner Pi")
+    for ln in peer_reboots:
+        print("  " + ln)
 
     print("\nLinks (Mbps are up+down of a bidirectional TCP test, per 10 s interval):")
     hdr = f"{'L':>2} {'link':24s} {'join':14s} {'alone':>6s} {'togeth':>6s} {'ratio':>5s} {'worst':>6s} {'<floor':>7s} {'<1.5':>6s} {'ping':>6s} {'disc':>4s} {'rssi box/ptnr':>13s}"
@@ -220,6 +230,19 @@ def main():
         verdict.append(f"WARN MemAvailable fell from {mem[0] / 1024:.0f} to {mem[-1] / 1024:.0f} MB (leak?)")
     if usb and min(usb) < max(usb):
         verdict.append("FAIL a dongle dropped off USB during the run")
+    pthr = [int(r["peer_throttled"], 16) for r in pis if (r.get("peer_throttled") or "").startswith("0x")]
+    ptemps = [fnum(r.get("peer_soc_c")) for r in pis if fnum(r.get("peer_soc_c")) is not None]
+    pusb = [fnum(r.get("peer_usb_dongles")) for r in pis if fnum(r.get("peer_usb_dongles")) is not None]
+    if pthr:
+        puv = sum(1 for t in pthr if t & 0x1)
+        print(f"Partner Pi: max SoC {fmt(max(ptemps) if ptemps else None)} C; under-voltage in {puv}/{len(pthr)} samples "
+              f"(ever: {'yes' if any(t & 0x10000 for t in pthr) else 'no'}); dongles on USB {fmt(min(pusb) if pusb else None, 0)}-{fmt(max(pusb) if pusb else None, 0)}")
+        if puv or any(t & 0x10000 for t in pthr):
+            verdict.append("FAIL partner Pi under-voltage seen: fix its power first")
+        if pusb and min(pusb) < max(pusb):
+            verdict.append("FAIL a dongle dropped off USB on the partner Pi")
+    if peer_reboots:
+        verdict.append(f"FAIL {len(peer_reboots)} partner Pi lockup/reboot(s): see peer-crash-*/")
     if uv_now or uv_ever:
         verdict.append("FAIL Pi under-voltage seen: fix power (powered hub / 5.1 V 3 A PSU) before trusting the rest")
     if crashes:
