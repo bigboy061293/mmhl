@@ -26,6 +26,15 @@ terminated or attenuated):
 `changed` means firmware 2.2.3 refuses or moves it, and the patch cannot get past
 that. Setting a channel does not transmit by itself.
 
+### Probe result (2026-12-14, pi-2, firmware 2.2.3, US BCF)
+
+- 1 MHz: 840-950 MHz accepted at every 1 MHz step; 951-960 MHz refused (0x7ff3).
+- 8 MHz: 840-950 accepted except centres 906 and 930 MHz (error 0x8000); above 950 refused.
+- Off-plan frequencies log "power could not be set" via morse_cli: that is the
+  driver failing to find the absolute frequency in its channel table, not the
+  firmware. With patch 0003 the driver sees normal US channels, so this does not
+  apply. Real output power off 902-928 MHz is still unmeasured.
+
 ## Step 2: run a link on shifted channels (patch 0003)
 
 The driver, mac80211 and hostapd keep using normal US channels. Only the RF
@@ -44,7 +53,7 @@ Windows that cover the chip range with the US plan (902-928 MHz logical):
 | -52000 | 850-876 | bottom of chip spec |
 | -26000 | 876-902 | |
 | 0 | 902-928 | stock (no patch effect) |
-| +22000 | 924-950 | top of chip spec; US ch above 928-22 would pass 950 |
+| +20000 | 922-948 | top of chip spec (+22 MHz would put the 8 MHz ch 12 on 930, which firmware 2.2.3 refuses) |
 
 The driver logs `s1g_freq_shift: RF = channel ... kHz` per dongle when a shift is
 active. Monitor mode (radiotap) shows the real RF frequency.
