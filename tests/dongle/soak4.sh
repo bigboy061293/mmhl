@@ -123,16 +123,24 @@ cmd_prep() {
 	# A lockup should reboot the Pi by itself and leave evidence behind.
 	cat > "$SYSCTL_F" <<'EOF'
 # soak4: turn any kernel lockup into a panic, and any panic into a reboot after 10 s.
-kernel.softlockup_panic = 1
-kernel.softlockup_all_cpu_backtrace = 1
+# The Raspberry Pi kernel has no soft/hard lockup detector (keys skipped, "-"):
+# a CPU spinning in the driver is caught only by the 15 s hardware watchdog.
+-kernel.softlockup_panic = 1
+-kernel.softlockup_all_cpu_backtrace = 1
+-kernel.hardlockup_panic = 1
 kernel.hung_task_panic = 1
 kernel.panic_on_oops = 1
 kernel.panic = 10
--kernel.hardlockup_panic = 1
 # Every kernel message to the consoles, so ramoops' console record has it all.
 kernel.printk = 7 4 1 7
 EOF
-	sysctl -q -p "$SYSCTL_F" 2>/dev/null || sysctl -q --system >/dev/null
+	# apply key by key: one missing key must not stop the rest (printk!)
+	local k v
+	while IFS='=' read -r k v; do
+		k=${k#-}; k=${k// /}; v=$(echo "$v" | xargs)
+		[ -n "$k" ] && [ -e "/proc/sys/${k//.//}" ] && sysctl -q -w "$k=$v"
+	done < <(grep -v '^#' "$SYSCTL_F" | grep '=')
+	[ -e /proc/sys/kernel/softlockup_panic ] || echo "Note: this kernel has no soft-lockup detector; the hardware watchdog (15 s) is the lockup catch."
 	# Journal on disk, flushed every 10 s (default 5 min loses the run-up to a freeze).
 	mkdir -p "$(dirname "$JOURNAL_F")" /var/log/journal
 	printf '[Journal]\nStorage=persistent\nSyncIntervalSec=10s\n' > "$JOURNAL_F"

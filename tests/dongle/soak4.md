@@ -91,7 +91,8 @@ sudo reboot
 
 `prep` makes a lockup leave evidence and recover by itself:
 
-- kernel soft lockup, hung task or oops -> panic -> reboot after 10 s;
+- hung task or oops -> panic -> reboot after 10 s (the Pi kernel has no
+  soft-lockup detector, so a CPU stuck in the driver is left to the watchdog);
 - hardware watchdog (15 s), for the silent freeze where the kernel cannot
   even panic;
 - ramoops: the kernel log survives the reset in RAM and is saved to
