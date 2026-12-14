@@ -500,7 +500,7 @@ sample() {   # one line per link + one Pi line; fsync so the last line survives 
 		echo "$t,$i,$st,${rs:-},${as:-},${tr:-},${ar:-},$up" >> "$OUT/samples.csv"
 	done
 	thr=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
-	local peer=','
+	local peer=''
 	if [ -n "$PEER" ] && [ "$PEER_DOWN" = 0 ]; then
 		peer=$(P sh -c 'printf "%s,%s,%s" "$(vcgencmd measure_temp | tr -dc 0-9.)" "$(vcgencmd get_throttled | cut -d= -f2)" "$(grep -l 325b /sys/bus/usb/devices/*/idVendor 2>/dev/null | wc -l)"' 2>/dev/null)
 	fi
