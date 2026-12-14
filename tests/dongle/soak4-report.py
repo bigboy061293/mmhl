@@ -139,7 +139,7 @@ def main():
         t0 = fnum(p[0]["epoch"]) if p else None
         t1 = fnum(p[-1]["epoch"]) if p else None
         dur = (t1 - t0) / 3600 if t0 and t1 else 0
-        line = f"  {os.path.basename(s)}: {state:7s} {hhmm(t0)} -> {hhmm(t1)} ({dur:.2f} h), links up {meta.get('links_up', '?')}/{meta.get('links', '?')}"
+        line = f"  {os.path.basename(s)}: {state:7s} {hhmm(t0)} -> {hhmm(t1)} ({dur:.2f} h), links up {meta.get('links_up', '?')}/{meta.get('links', '?')}, TX power {meta.get('txpower', 'default')}"
         if state == "crash":
             ci = read_env(os.path.join(s, "crash", "info.env"))
             pst = glob.glob(os.path.join(s, "crash", "pstore*", "*"))

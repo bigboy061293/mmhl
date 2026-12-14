@@ -158,7 +158,19 @@ count), `ping-L<i>.txt`, `kmsg.txt` (live kernel log), `hostapd-L<i>-p*.log`,
 Put them after `sudo`, e.g. `sudo RATE=2M ~/dongle/soak4.sh start 4`: `PLAN` (for `learn`), `CHUNK_S` (iperf3 run
 length, 300), `RATE` (cap per direction per link, e.g. `RATE=2M` for a
 link-budget test closer to real use; default flat out), `BASE_S` (30),
-`CHECK_S` (120), `MAX_REBOOTS` (6).
+`CHECK_S` (120), `MAX_REBOOTS` (6), `TXPOWER` (dBm on every radio, e.g.
+`TXPOWER=5`; default = the driver's regulatory maximum, about 19-21 dBm).
+
+### Radios close together: lower the TX power
+
+With side A's four antennas a few cm apart, each box radio's transmitter
+lands in its neighbours' receivers at a very high level and can saturate them,
+even on another channel. `TXPOWER` sets a fixed power on every radio
+(`iw dev <if> set txpower fixed`; the driver keeps it across channel changes).
+Lowering it also weakens each link, so check the `rssi` column of the
+report: aim for links around -50 to -65 dBm, and move side B closer if they
+fall below about -75 dBm. Compare runs at default and at e.g. `TXPOWER=5`:
+if `ratio` (together ÷ alone) improves, the radios were desensing each other.
 `start` saves them in `/etc/mimohl/soak4.env`, so they also apply after a
 lockup reboot.
 

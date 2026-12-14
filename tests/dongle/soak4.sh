@@ -23,6 +23,8 @@
 #   BASE_S     seconds per link in the "alone" baseline        [30]
 #   CHECK_S    seconds of all-links traffic in "check"         [120]
 #   MAX_REBOOTS  stop resuming after this many lockup reboots  [6]
+#   TXPOWER    TX power in dBm on every radio (box and partner), e.g. 5;
+#              empty = driver default (regulatory max, ~19-21 dBm)  []
 #   COUNTRY    [US]
 set -uo pipefail
 
@@ -37,6 +39,7 @@ RATE=${RATE:-}
 BASE_S=${BASE_S:-30}
 CHECK_S=${CHECK_S:-120}
 MAX_REBOOTS=${MAX_REBOOTS:-6}
+TXPOWER=${TXPOWER:-}
 HOSTAPD=${HOSTAPD:-hostapd_s1g}
 HOSTAPD_CLI=${HOSTAPD_CLI:-hostapd_cli_s1g}
 WPA=${WPA:-wpa_supplicant_s1g}
@@ -248,8 +251,22 @@ ns_take() {
 	ip netns add "${NSN[i]}" || return 1
 	if ! err=$(iw phy "$phy" set netns name "${NSN[i]}" 2>&1); then log "link$i: iw phy $phy set netns: $err"; ip netns del "${NSN[i]}"; return 1; fi
 	D "$i" ip link set lo up; D "$i" ip link set "${SIF[i]}" up
+	set_txpower "${SIF[i]}" "$i"
 }
 
+# set_txpower <if> [ns-index]: fixed TX power from TXPOWER (dBm). The driver keeps
+# it across channel changes (min with the channel's regulatory limit).
+set_txpower() {
+	[ -n "$TXPOWER" ] || return 0
+	local mbm err
+	mbm=$(awk -v d="$TXPOWER" 'BEGIN{printf "%d", d * 100}')
+	if [ -n "${2:-}" ]; then err=$(D "$2" iw dev "$1" set txpower fixed "$mbm" 2>&1)
+	else err=$(iw dev "$1" set txpower fixed "$mbm" 2>&1); fi
+	[ -z "$err" ] || log "set txpower $TXPOWER dBm on $1: $err"
+}
+txpower_of() {   # txpower_of <if> [ns-index] -> "5.00" (dBm, as the driver reports it)
+	if [ -n "${2:-}" ]; then D "$2" iw dev "$1" info 2>/dev/null; else iw dev "$1" info 2>/dev/null; fi | awk '/txpower/{print $2; exit}'
+}
 ap_stop() { local i=$1; [ -n "${AP_PID[i]}" ] && kill "${AP_PID[i]}" 2>/dev/null && wait "${AP_PID[i]}" 2>/dev/null; AP_PID[i]=''; rm -f "$RUNDIR/ap$i/${AIF[i]}"; }
 sta_stop() {
 	local i=$1
@@ -288,6 +305,7 @@ ieee80211w=2
 sae_password=$PASS
 EOC
 	ip addr flush dev "${AIF[i]}"; ip link set "${AIF[i]}" up
+	set_txpower "${AIF[i]}"
 	"$HOSTAPD" -t "$cfg" >> "$OUT/hostapd-L$i-$tag.log" 2>&1 &
 	AP_PID[i]=$!
 	for t in $(seq 60); do
@@ -326,7 +344,8 @@ link_up() {
 				D "$i" ip addr add "${STIP[i]}/24" dev "${SIF[i]}"
 				kv "link${i}_join_s" "$(($(now) - t0))"; kv "link${i}_prim_mhz" "$((prim + 1))"; kv "link${i}_join_tries" "$try"
 				kv "link${i}_channel" "$(D "$i" "$MORSE_CLI" -i "${SIF[i]}" channel -j 2>&1 | tr -d ' \n')"
-				log "link$i: joined in $(($(now) - t0)) s (state $(wstate "$i"))"
+				kv "link${i}_txpower_dbm" "box $(txpower_of "${AIF[i]}") partner $(txpower_of "${SIF[i]}" "$i")"
+				log "link$i: joined in $(($(now) - t0)) s, TX power box $(txpower_of "${AIF[i]}") / partner $(txpower_of "${SIF[i]}" "$i") dBm"
 				return 0
 			fi
 			log "link$i: no join in 45 s, last state $(wstate "$i")"
@@ -456,7 +475,7 @@ cmd_run() {   # cmd_run [check]
 	trap 'echo stopped > "$OUT/state"; exit 0' INT TERM
 
 	log "segment $OUT, mode $mode, $NL links, reboots so far $reboots"
-	kv mode "$mode"; kv kernel "$(uname -r)"; kv boot "$(uptime -s)"; kv links "$NL"; kv rate "$RATE"; kv chunk_s "$CHUNK_S"
+	kv mode "$mode"; kv kernel "$(uname -r)"; kv boot "$(uptime -s)"; kv links "$NL"; kv rate "$RATE"; kv chunk_s "$CHUNK_S"; kv txpower "${TXPOWER:-default}"
 	kv driver "$(cat /sys/module/morse/version 2>/dev/null)"; kv end "$end"
 	kv sysctl "$(sysctl -n kernel.softlockup_panic kernel.hung_task_panic kernel.panic 2>/dev/null | tr '\n' ' ')"
 	for i in $(seq 0 $((NL - 1))); do kv "link$i" "${BW[i]} MHz ch ${CH[i]} box ${APL[i]}@${APP[i]} partner ${STL[i]}@${STP[i]}"; done
@@ -514,8 +533,8 @@ cmd_start() {
 	end=$(awk -v n="$(now)" -v h="$h" 'BEGIN{printf "%d", n + h * 3600}')
 	mkdir -p "$run"; chown "$RUN_USER": "$OUT_ROOT" "$run"
 	# knobs given on the command line go with the run (the service has no shell env)
-	printf 'RUN=%s\nEND=%s\nRATE=%s\nCHUNK_S=%s\nBASE_S=%s\nMAX_REBOOTS=%s\n' \
-		"$run" "$end" "$RATE" "$CHUNK_S" "$BASE_S" "$MAX_REBOOTS" > "$ENVF"
+	printf 'RUN=%s\nEND=%s\nRATE=%s\nCHUNK_S=%s\nBASE_S=%s\nMAX_REBOOTS=%s\nTXPOWER=%s\n' \
+		"$run" "$end" "$RATE" "$CHUNK_S" "$BASE_S" "$MAX_REBOOTS" "$TXPOWER" > "$ENVF"
 	systemctl start "$UNIT"
 	echo "Soak started: $NL links until $(date -d "@$end" '+%F %T'). Results: $run"
 	echo "You can log out; it keeps running and resumes after a lockup reboot."
