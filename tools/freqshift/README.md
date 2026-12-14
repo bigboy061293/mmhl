@@ -70,6 +70,13 @@ active. Monitor mode (radiotap) shows the real RF frequency.
 5. Repeat for each window. Expect lower throughput and wrong power readings
    away from 902-928 MHz: the BCF has no calibration there.
 
+### Scripts for step 3
+
+    # on the test Pi, keeps a backup of the current morse.ko
+    sudo tools/freqshift/pi-driver-0003.sh install patches/morse_driver/0003-s1g-freq-shift-lab.patch
+    sudo tools/freqshift/cabled-link-test.sh 1-1.1 1-1.2      # cabled pair only
+    sudo tools/freqshift/pi-driver-0003.sh restore            # back to the exact previous build
+
 ## How the patch works
 
 Only the driver-firmware boundary changes: SET_CHANNEL and the hw-scan channel
