@@ -103,7 +103,8 @@ p_usb_ports() {
 }
 
 # ================================================================ prep
-SYSCTL_F=/etc/sysctl.d/90-soak4-lockup.conf
+SYSCTL_F=/etc/sysctl.d/99-soak4-lockup.conf   # after the Pi's 98-rpi.conf (printk 3)
+SYSCTL_OLD=/etc/sysctl.d/90-soak4-lockup.conf
 JOURNAL_F=/etc/systemd/journald.conf.d/90-soak4.conf
 WDOG_F=/etc/systemd/system.conf.d/90-soak4-watchdog.conf
 UNIT_F=/etc/systemd/system/$UNIT
@@ -113,7 +114,7 @@ boot_config() { for f in /boot/firmware/config.txt /boot/config.txt; do [ -f "$f
 cmd_prep() {
 	local cfg; cfg=$(boot_config)
 	if [ "${1:-}" = --undo ]; then
-		rm -f "$SYSCTL_F" "$JOURNAL_F" "$WDOG_F"
+		rm -f "$SYSCTL_F" "$SYSCTL_OLD" "$JOURNAL_F" "$WDOG_F"
 		systemctl disable --now "$UNIT" 2>/dev/null; rm -f "$UNIT_F" "$ENVF"
 		[ -n "$cfg" ] && sed -i '/# soak4$/d' "$cfg"
 		systemctl daemon-reload; systemctl daemon-reexec; systemctl restart systemd-journald
@@ -121,6 +122,7 @@ cmd_prep() {
 		return
 	fi
 	# A lockup should reboot the Pi by itself and leave evidence behind.
+	rm -f "$SYSCTL_OLD"
 	cat > "$SYSCTL_F" <<'EOF'
 # soak4: turn any kernel lockup into a panic, and any panic into a reboot after 10 s.
 # The Raspberry Pi kernel has no soft/hard lockup detector (keys skipped, "-"):
@@ -183,7 +185,7 @@ EOF
 	systemctl enable "$UNIT" >/dev/null 2>&1
 	echo "Lockup -> panic -> reboot after 10 s: on. Persistent journal: on. Boot unit $UNIT: installed."
 	[ "$need_reboot" = 1 ] && echo "ramoops added to $cfg. Reboot once now:  sudo reboot"
-	[ "$need_reboot" = 0 ] && { [ -d /sys/fs/pstore ] && grep -q ramoops /proc/iomem 2>/dev/null && echo "ramoops: active." || echo "ramoops: configured; active after the next reboot."; }
+	[ "$need_reboot" = 0 ] && { [ -d /sys/fs/pstore ] && { [ -d /sys/module/ramoops ] || dmesg | grep -q 'Registered ramoops'; } && echo "ramoops: active." || echo "ramoops: configured; active after the next reboot."; }
 }
 
 # ================================================================ learn
