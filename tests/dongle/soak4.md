@@ -177,7 +177,20 @@ same power (signal each way): 19 dBm (default) -34/-34, 10 dBm -47/-47,
 5 dBm -54/-53, 3 dBm -56/-59, 0 dBm -59/-62. The 13 dB drop for the first
 9 dB of power cut shows the receivers were compressed at full power. 0 dBm
 is the floor; the power only applies once the radio is on a channel (AP up
-or station joined). Start with `TXPOWER=5`.
+or station joined).
+
+2-link check on the Pi the same day (bidirectional TCP, alone / together):
+
+| Link | Default power | 5 dBm |
+|---|---|---|
+| 8 MHz ch 44 | 25.6 / 26.0 Mbps, -40/-44 dBm, MCS 8-9 | 14.9 / 14.6 Mbps, -56/-57 dBm, MCS 4-5 |
+| 4 MHz ch 24 | 11.1 / 10.2 Mbps, -31/-31 dBm | 13.2 / 13.7 Mbps, -42/-42 dBm |
+
+The 4 MHz link was overloaded at its default 22 dBm (and gained 20 % at
+5 dBm); the 8 MHz link (default 19 dBm) lost 40 % at 5 dBm. So set the power
+per link, as a 7th field in `/etc/mimohl/soak4.conf`, e.g.
+`LINK0="8 44 1-1.1 1-1.2 boxA ptnrA 10"` and `LINK1="4 24 1-1.3 1-1.4 boxB ptnrB 5"`.
+`TXPOWER` applies to links without one.
 `start` saves them in `/etc/mimohl/soak4.env`, so they also apply after a
 lockup reboot.
 

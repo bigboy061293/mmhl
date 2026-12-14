@@ -24,7 +24,8 @@
 #   CHECK_S    seconds of all-links traffic in "check"         [120]
 #   MAX_REBOOTS  stop resuming after this many lockup reboots  [6]
 #   TXPOWER    TX power in dBm on every radio (box and partner), e.g. 5;
-#              empty = driver default (regulatory max, ~19-21 dBm)  []
+#              empty = driver default (regulatory max, 19-22 dBm)  []
+#              A 7th field in LINK<i> in $CONF sets it for that link only.
 #   COUNTRY    [US]
 set -uo pipefail
 
@@ -188,7 +189,7 @@ cmd_learn() {
 }
 
 # ================================================================ link plumbing
-declare -a BW CH APP STP APL STL AIF SIF NSN APIP STIP PORT AP_PID WPA_PID
+declare -a BW CH APP STP APL STL TXP AIF SIF NSN APIP STIP PORT AP_PID WPA_PID
 NL=0
 load_conf() {
 	[ -r "$CONF" ] || { echo "No $CONF: run  sudo $0 learn  first" >&2; exit 1; }
@@ -197,7 +198,7 @@ load_conf() {
 	local i v
 	for i in 0 1 2 3 4 5 6 7; do
 		v=LINK$i; [ -n "${!v:-}" ] || break
-		read -r "BW[i]" "CH[i]" "APP[i]" "STP[i]" "APL[i]" "STL[i]" <<<"${!v}"
+		read -r "BW[i]" "CH[i]" "APP[i]" "STP[i]" "APL[i]" "STL[i]" "TXP[i]" <<<"${!v}"
 		NSN[i]=soak4-s$i APIP[i]=10.10.$((30 + i)).1 STIP[i]=10.10.$((30 + i)).2 PORT[i]=$((5310 + i))
 		AP_PID[i]='' WPA_PID[i]='' AIF[i]='' SIF[i]=''
 		NL=$((i + 1))
@@ -251,18 +252,19 @@ ns_take() {
 	ip netns add "${NSN[i]}" || return 1
 	if ! err=$(iw phy "$phy" set netns name "${NSN[i]}" 2>&1); then log "link$i: iw phy $phy set netns: $err"; ip netns del "${NSN[i]}"; return 1; fi
 	D "$i" ip link set lo up; D "$i" ip link set "${SIF[i]}" up
-	set_txpower "${SIF[i]}" "$i"
+	set_txpower "$i" "${SIF[i]}" ns
 }
 
-# set_txpower <if> [ns-index]: fixed TX power from TXPOWER (dBm). The driver keeps
-# it across channel changes (min with the channel's regulatory limit).
+# set_txpower <link> <if> [ns]: fixed TX power (dBm) from the link's 7th conf
+# field, else TXPOWER. The driver keeps it across channel changes (min with the
+# channel's regulatory limit). It only takes effect once the radio is on a channel.
 set_txpower() {
-	[ -n "$TXPOWER" ] || return 0
-	local mbm err
-	mbm=$(awk -v d="$TXPOWER" 'BEGIN{printf "%d", d * 100}')
-	if [ -n "${2:-}" ]; then err=$(D "$2" iw dev "$1" set txpower fixed "$mbm" 2>&1)
-	else err=$(iw dev "$1" set txpower fixed "$mbm" 2>&1); fi
-	[ -z "$err" ] || log "set txpower $TXPOWER dBm on $1: $err"
+	local i=$1 dbm=${TXP[$1]:-$TXPOWER} mbm err
+	[ -n "$dbm" ] || return 0
+	mbm=$(awk -v d="$dbm" 'BEGIN{printf "%d", d * 100}')
+	if [ -n "${3:-}" ]; then err=$(D "$i" iw dev "$2" set txpower fixed "$mbm" 2>&1)
+	else err=$(iw dev "$2" set txpower fixed "$mbm" 2>&1); fi
+	[ -z "$err" ] || log "link$i: set txpower $dbm dBm on $2: $err"
 }
 txpower_of() {   # txpower_of <if> [ns-index] -> "5.00" (dBm, as the driver reports it)
 	if [ -n "${2:-}" ]; then D "$2" iw dev "$1" info 2>/dev/null; else iw dev "$1" info 2>/dev/null; fi | awk '/txpower/{print $2; exit}'
@@ -305,7 +307,7 @@ ieee80211w=2
 sae_password=$PASS
 EOC
 	ip addr flush dev "${AIF[i]}"; ip link set "${AIF[i]}" up
-	set_txpower "${AIF[i]}"
+	set_txpower "$i" "${AIF[i]}"
 	"$HOSTAPD" -t "$cfg" >> "$OUT/hostapd-L$i-$tag.log" 2>&1 &
 	AP_PID[i]=$!
 	for t in $(seq 60); do
@@ -344,6 +346,7 @@ link_up() {
 				D "$i" ip addr add "${STIP[i]}/24" dev "${SIF[i]}"
 				kv "link${i}_join_s" "$(($(now) - t0))"; kv "link${i}_prim_mhz" "$((prim + 1))"; kv "link${i}_join_tries" "$try"
 				kv "link${i}_channel" "$(D "$i" "$MORSE_CLI" -i "${SIF[i]}" channel -j 2>&1 | tr -d ' \n')"
+				set_txpower "$i" "${AIF[i]}"; set_txpower "$i" "${SIF[i]}" ns
 				kv "link${i}_txpower_dbm" "box $(txpower_of "${AIF[i]}") partner $(txpower_of "${SIF[i]}" "$i")"
 				log "link$i: joined in $(($(now) - t0)) s, TX power box $(txpower_of "${AIF[i]}") / partner $(txpower_of "${SIF[i]}" "$i") dBm"
 				return 0

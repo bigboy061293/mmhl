@@ -122,7 +122,10 @@ def main():
             c[1] += txt.count("no answer yet")
         for f in glob.glob(os.path.join(s, "wpa-L*-*.log")):
             i = int(re.search(r"wpa-L(\d+)", f).group(1))
-            disc[i] = disc.get(i, 0) + open(f, errors="replace").read().count("CTRL-EVENT-DISCONNECTED")
+            # skip our own teardown: the station deauths itself (reason=3, locally generated)
+            disc[i] = disc.get(i, 0) + sum(1 for ln in open(f, errors="replace")
+                                           if "CTRL-EVENT-DISCONNECTED" in ln
+                                           and not ("reason=3" in ln and "locally_generated=1" in ln))
         klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt")]
         klogs += glob.glob(os.path.join(s, "crash", "pstore*", "*"))
         seen = set()
