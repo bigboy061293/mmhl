@@ -171,6 +171,13 @@ Lowering it also weakens each link, so check the `rssi` column of the
 report: aim for links around -50 to -65 dBm, and move side B closer if they
 fall below about -75 dBm. Compare runs at default and at e.g. `TXPOWER=5`:
 if `ratio` (together ÷ alone) improves, the radios were desensing each other.
+
+Measured 2026-12-14, two dongles on the same hub, 8 MHz ch 44, both at the
+same power (signal each way): 19 dBm (default) -34/-34, 10 dBm -47/-47,
+5 dBm -54/-53, 3 dBm -56/-59, 0 dBm -59/-62. The 13 dB drop for the first
+9 dB of power cut shows the receivers were compressed at full power. 0 dBm
+is the floor; the power only applies once the radio is on a channel (AP up
+or station joined). Start with `TXPOWER=5`.
 `start` saves them in `/etc/mimohl/soak4.env`, so they also apply after a
 lockup reboot.
 
