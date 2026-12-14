@@ -1,0 +1,19 @@
+[Unit]
+Description=Mimohl link status dashboard (read-only, port 8080)
+After=network-online.target
+
+[Service]
+# Root is needed to look inside network namespaces (soak tests), run morse_cli
+# and read debugfs. The dashboard only reads; it never changes radio state.
+ExecStart=/usr/bin/python3 /opt/mmhl/dashboard/mmhl_dash.py --port 8080
+# Add the far-end Pi to show "RX power at far end", e.g.:
+# ExecStart=/usr/bin/python3 /opt/mmhl/dashboard/mmhl_dash.py --port 8080 --peer 192.168.1.51
+Restart=on-failure
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=15%
+MemoryMax=80M
+
+[Install]
+WantedBy=multi-user.target

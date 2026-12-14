@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mimohl link status</title>
+<style>
+:root {
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --s1: #257de0; --s2: #f47230;
+  --good: #0aac23; --warn: #fbb315; --serious: #f18a59; --crit: #dc3c3d;
+  --active: #257de0; --border: #e2e2e2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --s1: #338ced; --s2: #e76624;
+    --active: #338ced; --border: #2c2c2c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline;
+  border-bottom: 1px solid var(--border); background: var(--surface); }
+header h1 { font-size: 17px; margin: 0; }
+.muted { color: var(--ink2); }
+.small { font-size: 12px; }
+main { padding: 14px 16px; display: grid; gap: 14px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink2); margin: 0 0 8px; font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .l { font-size: 12px; color: var(--ink2); }
+.links { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.link.active { border: 2px solid var(--active); }
+.link .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.link .name { font-size: 18px; font-weight: 600; }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+.b-active { color: var(--active); }
+.b-good { color: var(--good); } .b-warn { color: #c48a00; } .b-serious { color: var(--serious); } .b-crit { color: var(--crit); }
+@media (prefers-color-scheme: dark) { .b-warn { color: var(--warn); } }
+.kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 10px; margin-top: 8px; }
+.kv div { min-width: 0; }
+.kv .wide { grid-column: span 3; }
+.kv .wide .x { white-space: normal; font-size: 13px; }
+.kv .k { font-size: 11px; color: var(--ink2); }
+.kv .x { font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart { position: relative; margin-top: 8px; }
+.chart canvas { width: 100%; height: 70px; display: block; }
+.chart.big canvas { height: 150px; }
+.chart .ttl { font-size: 11px; color: var(--ink2); display: flex; gap: 12px; }
+.sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis);
+  border-radius: 4px; padding: 3px 6px; font-size: 12px; white-space: nowrap; display: none; z-index: 2; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--ink2); font-weight: 500; font-size: 12px; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.bad { color: var(--crit); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+.reason { font-size: 12px; color: var(--ink2); margin-top: 4px; }
+#err { color: var(--crit); }
+details summary { cursor: pointer; color: var(--ink2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mimohl link status</h1>
+  <span id="host" class="muted"></span>
+  <span id="mode"></span>
+  <span id="upd" class="muted small"></span>
+  <span id="err"></span>
+</header>
+<main>
+  <section class="card">
+    <h2>System</h2>
+    <div class="tiles" id="sys"></div>
+    <div class="chart big" id="syschart"></div>
+  </section>
+  <section class="links" id="links"></section>
+  <div class="cols">
+    <section class="card"><h2>Pi health</h2><table id="pi"></table></section>
+    <section class="card"><h2>Failover and link history</h2><table id="events"></table></section>
+  </div>
+  <section class="card"><h2>Kernel log (driver, USB, power)</h2><div id="klog" class="mono"></div></section>
+  <details class="card"><summary>Details: how the numbers are made</summary>
+    <ul class="small">
+      <li><b>Active link</b>: from linkd's status file when linkd runs; else the radio that carries the WireGuard endpoint; else the busiest radio (labelled as a guess).</li>
+      <li><b>RSSI</b>: signal average of the peer as heard by this radio (iw station dump). <b>RX power at far end</b>: the same number measured by the other end, i.e. how strongly our transmitter arrives there (needs the far end on this Pi, as in soak tests, or <code>--peer</code>).</li>
+      <li><b>Noise</b>: from <code>iw survey dump</code> if the Morse driver reports it, otherwise the thermal floor kTB + 6 dB for the channel width (marked "est."). A jammer is then only visible through SNR-independent signs: retries, PER, busy time and linkd probe loss.</li>
+      <li><b>MCS / PHY rate</b>: tx bitrate the rate control is using now. <b>Est. throughput</b> = PHY rate × goodput factor × (1 − PER). <b>Measured</b> = interface byte counters.</li>
+      <li><b>Retry %</b> = tx retries / tx packets, <b>PER</b> = tx failed / tx packets, both over the last poll.</li>
+      <li><b>MMRC</b>: best row of the driver's rate-control table (debugfs mmrc_table_csv): MCS, success probability and its throughput figure (driver units).</li>
+      <li>Read-only. Raw data: <a href="/api/status">/api/status</a>.</li>
+    </ul>
+  </details>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const f = (v, d = 1, u = "") => (v === null || v === undefined || Number.isNaN(v)) ? "–" : (+v).toFixed(d) + u;
+const pct = (v) => (v === null || v === undefined) ? "–" : (100 * v).toFixed(v < 0.1 ? 1 : 0) + "%";
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const tstr = (t) => new Date(t * 1000).toLocaleTimeString();
+const ago = (s) => s == null ? "–" : s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+
+function healthBadge(h) {
+  const m = {up: ["b-good", "✓ up"], degraded: ["b-warn", "▲ degraded"], down: ["b-crit", "✕ down"]};
+  const [c, t] = m[h] || ["", h || "–"];
+  return `<span class="badge ${c}">${esc(t)}</span>`;
+}
+function roleBadge(L) {
+  if (L.role === "active") return `<span class="badge b-active">● ACTIVE</span>`;
+  if (L.role === "standby") return `<span class="badge b-good">○ standby</span>`;
+  return `<span class="badge b-crit">✕ ${esc(L.oper === "up" ? "no peer" : (L.oper || "down"))}</span>`;
+}
+function rssiClass(v) { return v == null ? "" : v < -90 ? "b-crit" : v < -80 ? "b-serious" : ""; }
+
+// ---------- tiny line chart with hover readout. series: [{name, color, pts:[[t,v]...]}]
+const charts = {};
+function drawChart(host, series, opts) {
+  let c = charts[host.id];
+  if (!c) {
+    host.innerHTML = `<div class="ttl"></div><canvas></canvas>`;
+    c = charts[host.id] = {host, canvas: host.querySelector("canvas"), ttl: host.querySelector(".ttl"), hover: null};
+    c.canvas.addEventListener("mousemove", (e) => { const r = c.canvas.getBoundingClientRect(); c.hover = e.clientX - r.left; render(c); });
+    c.canvas.addEventListener("mouseleave", () => { c.hover = null; $("tip").style.display = "none"; render(c); });
+  }
+  c.series = series; c.opts = opts;
+  c.ttl.innerHTML = (opts.title ? `<span>${esc(opts.title)}</span>` : "") +
+    (series.length > 1 ? series.map((s) => `<span><i class="sw" style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") : "");
+  render(c);
+}
+function render(c) {
+  const cv = c.canvas, dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W) return;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const all = c.series.flatMap((s) => s.pts.filter((p) => p[1] != null));
+  if (!all.length) { g.fillStyle = css("--ink2"); g.font = "12px system-ui"; g.fillText("no data", 4, H / 2); return; }
+  const t0 = Math.min(...all.map((p) => p[0])), t1 = Math.max(...all.map((p) => p[0]));
+  let lo = c.opts.min ?? Math.min(...all.map((p) => p[1])), hi = c.opts.max ?? Math.max(...all.map((p) => p[1]));
+  if (c.opts.floor != null) { lo = Math.min(lo, c.opts.floor); hi = Math.max(hi, c.opts.floor); }
+  if (hi - lo < 1e-9) { hi += 1; lo -= c.opts.min != null ? 0 : 1; }
+  const L = 34, R = 4, T = 4, B = 14;
+  const x = (t) => L + (W - L - R) * (t1 > t0 ? (t - t0) / (t1 - t0) : 1);
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  g.font = "10px system-ui"; g.fillStyle = css("--ink2"); g.strokeStyle = css("--grid"); g.lineWidth = 1;
+  for (const v of [lo, (lo + hi) / 2, hi]) {
+    g.beginPath(); g.moveTo(L, y(v) + .5); g.lineTo(W - R, y(v) + .5); g.stroke();
+    g.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1), 0, y(v) + 3);
+  }
+  g.fillText(`${Math.round((t1 - t0) / 60)} min`, L, H - 2);
+  if (c.opts.floor != null) {
+    g.setLineDash([4, 3]); g.strokeStyle = css("--crit"); g.beginPath();
+    g.moveTo(L, y(c.opts.floor)); g.lineTo(W - R, y(c.opts.floor)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = css("--ink2"); g.fillText(`floor ${c.opts.floor}`, W - R - 50, y(c.opts.floor) - 3);
+  }
+  for (const s of c.series) {
+    g.strokeStyle = s.color; g.lineWidth = 2; g.lineJoin = "round"; g.beginPath(); let pen = false;
+    for (const p of s.pts) {
+      if (p[1] == null) { pen = false; continue; }
+      pen ? g.lineTo(x(p[0]), y(p[1])) : g.moveTo(x(p[0]), y(p[1])); pen = true;
+    }
+    g.stroke();
+  }
+  if (c.hover != null && c.hover >= L) {
+    const tt = t0 + (c.hover - L) / (W - L - R) * (t1 - t0);
+    g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(c.hover + .5, T); g.lineTo(c.hover + .5, H - B); g.stroke();
+    const rows = c.series.map((s) => {
+      let best = null; for (const p of s.pts) if (!best || Math.abs(p[0] - tt) < Math.abs(best[0] - tt)) best = p;
+      if (best && best[1] != null) { g.fillStyle = s.color; g.beginPath(); g.arc(x(best[0]), y(best[1]), 4, 0, 7); g.fill(); g.strokeStyle = css("--surface"); g.lineWidth = 2; g.stroke(); }
+      return best ? `${tstr(best[0])} ${esc(s.name)}: <b>${f(best[1], c.opts.dec ?? 1)}</b> ${esc(c.opts.unit || "")}` : "";
+    });
+    const tip = $("tip"), r = c.canvas.getBoundingClientRect();
+    tip.innerHTML = rows.join("<br>"); tip.style.display = "block";
+    tip.style.left = Math.min(window.scrollX + r.left + c.hover + 10, window.scrollX + window.innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = (window.scrollY + r.top - 4) + "px";
+  }
+}
+
+// ---------- page
+function tiles(st) {
+  const s = st.system || {};
+  const act = (st.links || []).find((L) => L.id === s.active);
+  const tile = (v, l, extra = "") => `<div class="tile"><div class="v">${v}</div><div class="l">${l}${extra}</div></div>`;
+  const below = s.est_mbps != null && s.est_mbps < s.floor_mbps;
+  return [
+    tile(esc(act ? act.id : "none"), "Active link", act ? ` · ${f(act.width_mhz, 0, " MHz")}<br><span class="small">by ${esc(s.active_src || "–")}</span>` : ""),
+    tile(f(s.est_mbps, 1), "Est. throughput, active (Mbit/s)", below ? ` <span class="badge b-crit">✕ below ${s.floor_mbps}</span>` : ""),
+    tile(f(s.backup_mbps, 1), "Best standby est. (Mbit/s)"),
+    tile(f(s.measured_mbps, 2), `Measured now (Mbit/s)<br><span class="small">${esc(s.measured_src || "")}</span>`),
+    tile(`${s.links_up ?? "–"}/${s.links_total ?? "–"}`, "Links associated"),
+  ].join("");
+}
+
+function linkCard(L) {
+  const p = L.peer || {}, ld = L.linkd, far = L.far, mm = L.mmrc && L.mmrc.best;
+  const kv = (k, v, cls = "", wide = false) => `<div class="${wide ? "wide" : ""}"><div class="k">${k}</div><div class="x ${cls}">${v}</div></div>`;
+  const chan = L.freq_mhz ? `ch ${L.s1g_channel ?? "?"} · ${f(L.freq_mhz, 1)} MHz` : (L.plan ? `plan: ${esc(L.plan.split(" ")[0])} MHz ch ${esc(L.plan.split(" ")[1])}` : "–");
+  return `<section class="card link ${L.role === "active" ? "active" : ""}">
+    <div class="top"><span class="name">${esc(L.id)}</span>${roleBadge(L)}${ld ? healthBadge(ld.health) : ""}</div>
+    <div class="small muted">${esc(L.mode || "?")} · ${f(L.width_mhz, 0, " MHz")}${L.primary_bw_mhz ? " (prim " + L.primary_bw_mhz + ")" : ""} · ${chan} · USB ${esc(L.usb || "?")} · ${esc(L.mac || "")}</div>
+    <div class="kv">
+      ${kv("RSSI (we hear)", `<span class="${rssiClass(L.rssi_dbm)}">${f(L.rssi_dbm, 0, " dBm")}</span>`)}
+      ${kv("RX power at far end", far ? f(far.rssi_dbm, 0, " dBm") : "–")}
+      ${kv("TX power", f(L.txpower_dbm, 0, " dBm"))}
+      ${kv("Noise" + (L.noise_src && L.noise_src !== "survey" ? " (est.)" : ""), f(L.noise_dbm, 0, " dBm"))}
+      ${kv("SNR", f(L.snr_db, 0, " dB"))}
+      ${kv("MCS tx / rx", `${L.tx_mcs ?? "–"} / ${L.rx_mcs ?? "–"}`)}
+      ${kv("PHY rate", f(L.phy_mbps, 1, " Mb/s"))}
+      ${kv("Est. throughput", f(L.est_mbps, 1, " Mb/s"))}
+      ${kv("Measured rx / tx", `${f(L.rx_mbps, 2)} / ${f(L.tx_mbps, 2)}`)}
+      ${kv("Retry %", pct(p.retry_ratio), p.retry_ratio > 0.3 ? "bad" : "")}
+      ${kv("PER", pct(p.per), p.per > 0.1 ? "bad" : "")}
+      ${kv("Busy (others)", pct(L.busy_others_ratio ?? L.busy_ratio))}
+      ${ld ? kv("linkd score", f(ld.score, 0)) : ""}
+      ${ld ? kv("Probe loss / RTT", `${pct(ld.loss_ratio)} / ${f(ld.rtt_ms, 0, "ms")}`) : ""}
+      ${kv("Peer", esc(p.mac || "none") + (p.connected_s ? " · connected " + ago(p.connected_s) : "") +
+           (far ? ` · far end ${esc(far.id)} on ${esc(far.where)}${far.txpower_dbm != null ? ", its TX " + f(far.txpower_dbm, 0, " dBm") : ""}` : ""), "", true)}
+      ${mm ? kv("Rate control (MMRC) best rate", `MCS ${esc(mm.mcs)} ${esc(mm.bw || "")} ${esc(mm.gi || "")} · success ${f(mm.prob, 0)}% · tput ${f(mm.avg_tp, 0)} · chain: ${(L.mmrc.chain || []).map((c) => esc(c.sel) + "=MCS" + esc(c.mcs)).join(", ") || "–"}`, "", true) : ""}
+    </div>
+    ${ld && ld.reasons && ld.reasons.length ? `<div class="reason">linkd: ${esc(ld.reasons.join("; "))}</div>` : ""}
+    <div class="chart" id="c-rssi-${cssId(L.id)}"></div>
+    <div class="chart" id="c-tp-${cssId(L.id)}"></div>
+  </section>`;
+}
+const cssId = (s) => s.replace(/[^a-zA-Z0-9]/g, "_");
+
+function piTable(st) {
+  const pi = st.pi || {}, th = pi.throttled, rows = [];
+  const r = (k, v) => rows.push(`<tr><th>${k}</th><td>${v}</td></tr>`);
+  r("Host", `${esc(pi.hostname)} · kernel ${esc(pi.kernel)} · up ${ago(pi.uptime_s)}`);
+  r("Power / throttling", th ? (th.flags.length ? th.flags.map((x) => `<span class="badge ${x.includes("now") ? "b-crit" : "b-warn"}">${x.includes("now") ? "✕" : "▲"} ${esc(x)}</span>`).join(" ") : `<span class="badge b-good">✓ ok (${esc(th.raw)})</span>`) : "vcgencmd n/a");
+  r("CPU temp / core V", `${f(pi.temp_c, 1, " °C")} / ${f(pi.core_v, 2, " V")}`);
+  r("Load / memory", `${esc((pi.load || []).join(" "))} · mem ${f(pi.mem_used_pct, 0, "%")}`);
+  const usb = pi.usb_morse || [];
+  r("Morse USB dongles", `${usb.length} on bus: ${usb.map((u) => esc(u.port) + (u.speed && u.speed !== "480" ? ` <span class="bad">(${esc(u.speed)} Mb/s)</span>` : "")).join(", ") || "none"}` +
+    ` · ${(st.links || []).length} radio interfaces`);
+  r("Driver", pi.morse_loaded ? `morse loaded${pi.morse_version ? " " + esc(pi.morse_version) : ""}, refcnt ${esc(pi.morse_refcnt)}` : `<span class="badge b-crit">✕ morse not loaded</span>`);
+  const svc = pi.services || {};
+  r("Services", Object.entries(svc).filter(([, v]) => v !== "inactive" && v !== "?" && v !== "unknown").map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ") || "none of mmhl-failover, soak4, mimohl-radio@ active");
+  if (st.linkd) r("linkd", `active <b>${esc(st.linkd.active)}</b> · ${esc(st.linkd.reason || "")} · status ${f(st.linkd._age_s, 1, " s")} old${st.linkd.backoff > 1 ? " · flap backoff ×" + st.linkd.backoff : ""}`);
+  for (const w of (st.pi.wg || [])) r("WireGuard " + esc(w.iface), `endpoint ${esc(w.endpoint)} via ${esc(w.endpoint_dev || "?")} · handshake ${ago(w.handshake_age_s)} ago`);
+  if (st.peer) r("Far-end Pi", st.peer.ok ? `${esc(st.peer.host)} · ${esc(st.peer.mode)} · ${st.peer.links} radios · ${f(st.peer.temp_c, 0, " °C")}` +
+    (st.peer.throttled && st.peer.throttled.flags.length ? ` · <span class="badge b-warn">▲ ${esc(st.peer.throttled.flags.join(", "))}</span>` : "") : `<span class="badge b-crit">✕ unreachable</span> ${esc(st.peer.url)}`);
+  if (st.conf && st.conf.ROLE) r("mimohl.conf", `ROLE=${esc(st.conf.ROLE)} · ${["RADIO0", "RADIO1", "RADIO2", "RADIO3"].map((k) => st.conf[k] ? esc(st.conf[k]) : "").filter(Boolean).join(" | ")}`);
+  r("Dashboard", `poll ${st.interval_s}s, last tick ${st.tick_ms} ms${st.root ? "" : ' · <span class="badge b-warn">▲ not root: no netns, morse_cli, debugfs, wg</span>'}`);
+  return rows.join("");
+}
+
+function eventsTable(st) {
+  const ev = (st.events || []).slice().reverse();
+  if (!ev.length) return `<tr><td class="muted">No switches or link changes since the dashboard started.</td></tr>`;
+  return `<tr><th>Time</th><th>Event</th><th>Detail</th></tr>` + ev.map((e) => e.kind === "failover"
+    ? `<tr><td>${tstr(e.t)}</td><td><b>switch</b> ${esc(e.from || "–")} → <b>${esc(e.to || "none")}</b></td><td class="small">${esc(e.reason)} <span class="muted">(${esc(e.src)})</span></td></tr>`
+    : `<tr><td>${tstr(e.t)}</td><td>${esc(e.link)}: ${esc(e.from)} → ${esc(e.to)}</td><td></td></tr>`).join("");
+}
+
+let busy = false, hist = null;
+async function poll() {
+  if (busy) return; busy = true;
+  try {
+    const r = await fetch("/api/status", {cache: "no-store"});
+    const st = await r.json();
+    $("err").textContent = st.error ? "collector error: " + st.error : "";
+    $("host").textContent = st.host || "";
+    $("mode").innerHTML = `Mode: <b>${esc((st.system || {}).mode || "–")}</b>`;
+    $("upd").textContent = "updated " + tstr(st.time);
+    $("sys").innerHTML = tiles(st);
+    // keep chart canvases alive across refreshes: only rebuild cards if the set of links changed
+    const ids = (st.links || []).map((L) => L.id).join(",");
+    const box = $("links");
+    if (box.dataset.ids !== ids) { box.dataset.ids = ids; for (const k in charts) if (k.startsWith("c-")) delete charts[k]; }
+    box.innerHTML = "";
+    for (const L of st.links || []) {
+      box.insertAdjacentHTML("beforeend", linkCard(L));
+    }
+    for (const k in charts) if (k.startsWith("c-")) delete charts[k];
+    for (const L of st.links || []) {
+      const h = (st.history || {})[L.id] || [];
+      drawChart($(`c-rssi-${cssId(L.id)}`), [{name: "RSSI", color: css("--s1"), pts: h.map((p) => [p[0], p[1]])}], {title: "RSSI, dBm", unit: "dBm", dec: 0});
+      drawChart($(`c-tp-${cssId(L.id)}`), [
+        {name: "est.", color: css("--s1"), pts: h.map((p) => [p[0], p[2]])},
+        {name: "measured", color: css("--s2"), pts: h.map((p) => [p[0], p[3]])}], {title: "Throughput, Mbit/s", unit: "Mbit/s", min: 0, dec: 2});
+    }
+    const sh = st.sys_history || [];
+    drawChart($("syschart"), [
+      {name: "est. on active link", color: css("--s1"), pts: sh.map((p) => [p[0], p[1]])},
+      {name: "measured", color: css("--s2"), pts: sh.map((p) => [p[0], p[2]])}],
+      {title: "System throughput, Mbit/s", unit: "Mbit/s", min: 0, floor: (st.system || {}).floor_mbps, dec: 2});
+    $("pi").innerHTML = piTable(st);
+    $("events").innerHTML = eventsTable(st);
+    const kl = (st.klog || []).slice(-20).reverse();
+    $("klog").innerHTML = kl.length ? kl.map((k) => `<div class="${k.bad ? "bad" : ""}">${esc(k.line)}</div>`).join("") : `<span class="muted">nothing yet${st.root ? "" : " (needs root)"}</span>`;
+  } catch (e) {
+    $("err").textContent = "dashboard unreachable: " + e;
+  } finally { busy = false; }
+}
+poll();
+setInterval(poll, 2000);
+window.addEventListener("resize", () => { for (const k in charts) render(charts[k]); });
+</script>
+</body>
+</html>
