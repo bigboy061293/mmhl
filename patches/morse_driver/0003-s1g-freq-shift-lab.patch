@@ -8,7 +8,9 @@ using the normal channel plan of the configured country (US).
 Only the frequency given to the firmware moves: SET_CHANNEL and the hw-scan
 channel list get +shift; frequencies the firmware reports (RX status,
 channel survey, current channel, disabled-channel list) get -shift.
-Monitor-mode radiotap keeps the real RF frequency. Both ends of a link need
+The vendor SET_CHANNEL path (hostapd, morse_cli channel -c) is shifted the
+same way, so morse_cli also takes logical frequencies. Monitor-mode radiotap
+keeps the real RF frequency. Both ends of a link need
 the same shift.
 
   options morse s1g_freq_shift=-52000               (all chips: US ch -> -52 MHz)
@@ -27,7 +29,7 @@ attenuators or a shielded box. Off-region frequencies also run without BCF
 calibration, so measured power and EVM may be off.
 
 diff --git a/command.c b/command.c
-index 7a61bed..2c36a13 100644
+index 7a61bed..c0faae0 100644
 --- a/command.c
 +++ b/command.c
 @@ -761,7 +761,7 @@ int morse_cmd_set_channel(struct morse *mors,
@@ -57,16 +59,23 @@ index 7a61bed..2c36a13 100644
  		record->bw_mhz = resp.bw_mhz;
  		record->noise = resp.noise;
  	}
-@@ -1271,7 +1271,8 @@ static int morse_cmd_vendor_set_channel(struct morse *mors, int cmd_len,
+@@ -1271,8 +1271,16 @@ static int morse_cmd_vendor_set_channel(struct morse *mors, int cmd_len,
  	int ret;
  	struct morse_channel_info *stored_info = &mors->custom_configs.default_bw_info;
  	const struct morse_dot11ah_channel *chan_s1g;
--	u32 op_chan_freq_hz = le32_to_cpu(drv_req->op_chan_freq_hz);
-+	/* morse_cli channel -c gives an absolute RF frequency: store it as logical */
-+	u32 op_chan_freq_hz = morse_freq_rf_to_logical_hz(mors, le32_to_cpu(drv_req->op_chan_freq_hz));
++	/*
++	 * hostapd and morse_cli send a frequency from the normal (logical) channel
++	 * plan: shift it for the firmware, keep the logical value for the driver.
++	 */
+ 	u32 op_chan_freq_hz = le32_to_cpu(drv_req->op_chan_freq_hz);
  
++	if (op_chan_freq_hz != MORSE_CMD_CHANNEL_FREQ_NOT_SET)
++		drv_req->op_chan_freq_hz =
++			cpu_to_le32(morse_freq_logical_to_rf_hz(mors, op_chan_freq_hz));
++
  	ret = morse_cmd_tx(mors, (struct morse_cmd_resp *)drv_resp,
  			   (struct morse_cmd_req *)drv_req, sizeof(*drv_resp), 0, __func__);
+ 	if (ret)
 diff --git a/event.c b/event.c
 index 9c09463..ec2b4da 100644
 --- a/event.c
@@ -110,7 +119,7 @@ index 499164a..3d8eb8a 100644
  
  		MORSE_HWSCAN_DBG(mors, "[%d] : %08x (freq: %u khz, bw: %d, pwr_idx: %d)\n", i,
 diff --git a/mac.c b/mac.c
-index 77e9c7f..3c18e14 100644
+index 77e9c7f..c18ddef 100644
 --- a/mac.c
 +++ b/mac.c
 @@ -144,6 +144,94 @@ static enum morse_mac_mcs10_mode mcs10_mode __read_mostly = MCS10_MODE_DISABLED;
@@ -199,7 +208,7 @@ index 77e9c7f..3c18e14 100644
 +	mors->freq_shift_khz = have_mine ? mine : def;
 +	mors->freq_shift_resolved = true;
 +	if (mors->freq_shift_khz)
-+		MORSE_WARN(mors,
++		dev_warn(mors->dev,
 +			   "s1g_freq_shift: RF = channel %+d kHz, TX ceiling %d dBm (0 = module max). Lab use only: keep this radio cabled or shielded\n",
 +			   mors->freq_shift_khz, s1g_shift_max_dbm);
 +	return mors->freq_shift_khz;

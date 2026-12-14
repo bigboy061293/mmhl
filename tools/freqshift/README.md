@@ -55,7 +55,8 @@ Windows that cover the chip range with the US plan (902-928 MHz logical):
 | 0 | 902-928 | stock (no patch effect) |
 | +20000 | 922-948 | top of chip spec (+22 MHz would put the 8 MHz ch 12 on 930, which firmware 2.2.3 refuses) |
 
-The driver logs `s1g_freq_shift: RF = channel ... kHz` per dongle when a shift is
+The driver logs `s1g_freq_shift: RF = channel ... kHz` (kernel warning, not
+subject to debug_mask) per dongle when a shift is
 active. Monitor mode (radiotap) shows the real RF frequency.
 
 ## Step 3: cabled test
@@ -81,5 +82,6 @@ active. Monitor mode (radiotap) shows the real RF frequency.
 
 Only the driver-firmware boundary changes: SET_CHANNEL and the hw-scan channel
 list get +shift; RX status, channel survey, current channel and the disabled
-channel list from the firmware get -shift. `morse_cli channel -c` keeps taking
-an absolute RF frequency. Default (parameter empty) is unchanged behaviour.
+channel list from the firmware get -shift. `morse_cli channel -c` and hostapd's vendor
+set-channel take logical frequencies too (so with the patch loaded and a shift
+set, morse_cli -c 920500 tunes 920.5 + shift). Default (parameter empty) is unchanged behaviour.
