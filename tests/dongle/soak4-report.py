@@ -95,6 +95,7 @@ def main():
     kern_first = {}
     crashes = []
     peer_reboots = []
+    rebuilds = {}
     print(f"Run {os.path.basename(run)}: {len(segs)} segment(s)")
     for s in segs:
         meta = read_env(os.path.join(s, "meta.env"))
@@ -141,6 +142,9 @@ def main():
             for ln in open(ev, errors="replace"):
                 if "PEER REBOOTED" in ln:
                     peer_reboots.append(f"{os.path.basename(s)}: {ln.strip()}")
+                m = re.search(r"link(\d+): LINK DOWN", ln)
+                if m:
+                    rebuilds[int(m.group(1))] = rebuilds.get(int(m.group(1)), 0) + 1
         seen = set()
         for f in klogs:
             if not os.path.isfile(f):
@@ -208,6 +212,8 @@ def main():
             verdict.append(f"WARN link{i}: together only {ratio:.0%} of alone (co-located interference or USB/CPU limit)")
         if loss is not None and loss > 1:
             verdict.append(f"FAIL link{i}: ping loss {loss:.2f}%")
+        if rebuilds.get(i):
+            verdict.append(f"FAIL link{i}: down for 90 s+ and rebuilt {rebuilds[i]} time(s) (events.log)")
         if disc.get(i, 0):
             verdict.append(f"WARN link{i}: {disc[i]} disconnects")
 

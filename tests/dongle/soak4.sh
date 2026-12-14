@@ -29,6 +29,7 @@
 #   BASE_S     seconds per link in the "alone" baseline        [30]
 #   CHECK_S    seconds of all-links traffic in "check"         [120]
 #   MAX_REBOOTS  stop resuming after this many lockup reboots  [6]
+#   LINK_REBUILD_S  rebuild a link that stays unassociated this long [90]
 #   TXPOWER    TX power in dBm on every radio (box and partner), e.g. 5;
 #              empty = driver default (regulatory max, 19-22 dBm)  []
 #              A 7th field in LINK<i> in $CONF sets it for that link only.
@@ -47,6 +48,7 @@ BASE_S=${BASE_S:-30}
 CHECK_S=${CHECK_S:-120}
 MAX_REBOOTS=${MAX_REBOOTS:-6}
 TXPOWER=${TXPOWER:-}
+LINK_REBUILD_S=${LINK_REBUILD_S:-90}
 HOSTAPD=${HOSTAPD:-hostapd_s1g}
 HOSTAPD_CLI=${HOSTAPD_CLI:-hostapd_cli_s1g}
 WPA=${WPA:-wpa_supplicant_s1g}
@@ -447,7 +449,9 @@ iperf_chunk() {   # iperf_chunk <i> <seconds> <phase>: one bidirectional run, ap
 	local i=$1 s=$2 phase=$3 js
 	js=$OUT/iperf-L$i.json
 	# shellcheck disable=SC2086
-	D "$i" iperf3 -c "${APIP[i]}" -p "${PORT[i]}" --bidir -t "$s" -i 10 -J ${RATE:+-b $RATE} > "$js" 2>&1
+	# timeouts: when the dongles dropped off USB, iperf3 hung forever
+	D "$i" timeout $((s + 60)) iperf3 -c "${APIP[i]}" -p "${PORT[i]}" --bidir -t "$s" -i 10 -J \
+		--connect-timeout 5000 --rcv-timeout 30000 ${RATE:+-b $RATE} > "$js" 2>&1
 	python3 -I - "$js" "$i" "$phase" >> "$OUT/intervals.csv" 2>/dev/null <<'EOF' || { cp "$js" "$OUT/iperf-L$i-fail-$(date +%s).json"; return 1; }
 import json, sys
 j = json.load(open(sys.argv[1]))
@@ -545,6 +549,22 @@ peer_watch() {
 	for i in $(seq 0 $((NL - 1))); do
 		if p_rejoin "$i"; then log "link$i: partner rejoined"; start_ping "$i"
 		else log "link$i: partner did NOT rejoin after PEER reboot"; fi
+	done
+}
+# link_watch: a link not associated for LINK_REBUILD_S (e.g. its dongles fell
+# off USB and came back as new interfaces) is torn down and brought up again.
+declare -a LDOWN
+link_watch() {
+	[ "$PEER_DOWN" = 1 ] && return 0
+	local i t; t=$(now)
+	for i in $(seq 0 $((NL - 1))); do
+		if [ "$(wstate "$i")" = COMPLETED ]; then LDOWN[i]=''; continue; fi
+		[ -n "${LDOWN[i]:-}" ] || { LDOWN[i]=$t; continue; }
+		[ $((t - LDOWN[i])) -ge "$LINK_REBUILD_S" ] || continue
+		log "link$i: LINK DOWN for $((t - LDOWN[i])) s; rebuilding (box $(iface_of_port "${APP[i]}" || echo none), partner $(p_iface_of_port "${STP[i]}" || echo '?'))"
+		sta_stop "$i"; ap_stop "$i"; ns_release "$i"
+		if link_up "$i"; then log "link$i: rebuilt"; start_ping "$i"; LDOWN[i]=''
+		else log "link$i: rebuild failed; will retry"; LDOWN[i]=$t; fi
 	done
 }
 fetch_peer_logs() {
@@ -662,6 +682,7 @@ cmd_run() {   # cmd_run [check]
 	while [ "$(now)" -lt "$end" ] && [ ! -e "$RUNDIR/stop" ]; do
 		sleep 30 & wait $! 2>/dev/null
 		peer_watch
+		link_watch
 		sample
 	done
 	log "segment finished"
