@@ -122,10 +122,15 @@ def main():
             c[1] += txt.count("no answer yet")
         for f in glob.glob(os.path.join(s, "wpa-L*-*.log")):
             i = int(re.search(r"wpa-L(\d+)", f).group(1))
-            # skip our own teardown: the station deauths itself (reason=3, locally generated)
-            disc[i] = disc.get(i, 0) + sum(1 for ln in open(f, errors="replace")
-                                           if "CTRL-EVENT-DISCONNECTED" in ln
-                                           and not ("reason=3" in ln and "locally_generated=1" in ln))
+            # skip our own teardown (AP or station going down, reason=3) at the end
+            td = fnum(meta.get("teardown_epoch"))
+            for ln in open(f, errors="replace"):
+                if "CTRL-EVENT-DISCONNECTED" not in ln:
+                    continue
+                ts = fnum(ln.split(":", 1)[0])
+                if "reason=3" in ln and (td is None or ts is None or ts >= td - 3):
+                    continue
+                disc[i] = disc.get(i, 0) + 1
         klogs = [os.path.join(s, "kmsg.txt"), os.path.join(s, "crash", "prev-boot-kernel.txt")]
         klogs += glob.glob(os.path.join(s, "crash", "pstore*", "*"))
         seen = set()
@@ -143,6 +148,9 @@ def main():
         t1 = fnum(p[-1]["epoch"]) if p else None
         dur = (t1 - t0) / 3600 if t0 and t1 else 0
         line = f"  {os.path.basename(s)}: {state:7s} {hhmm(t0)} -> {hhmm(t1)} ({dur:.2f} h), links up {meta.get('links_up', '?')}/{meta.get('links', '?')}, TX power {meta.get('txpower', 'default')}"
+        pw = [f"L{m.group(1)} {v}" for k, v in sorted(meta.items()) if (m := re.fullmatch(r"link(\d+)_txpower_dbm", k))]
+        if pw:
+            line += "\n      TX power per link (dBm): " + "; ".join(pw)
         if state == "crash":
             ci = read_env(os.path.join(s, "crash", "info.env"))
             pst = glob.glob(os.path.join(s, "crash", "pstore*", "*"))

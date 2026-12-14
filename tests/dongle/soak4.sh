@@ -266,6 +266,20 @@ set_txpower() {
 	else err=$(iw dev "$2" set txpower fixed "$mbm" 2>&1); fi
 	[ -z "$err" ] || log "link$i: set txpower $dbm dBm on $2: $err"
 }
+# fix_txpower <link> <if> [ns]: after the join, read the power back. If the
+# driver lost it (seen on a 4 MHz partner: set before the join, 22 dBm after),
+# set auto then fixed again; mac80211 skips a "fixed" equal to its old value.
+fix_txpower() {
+	local i=$1 dbm=${TXP[$1]:-$TXPOWER} got
+	[ -n "$dbm" ] || return 0
+	got=$(txpower_of "$2" ${3:+"$i"})
+	awk -v a="$got" -v b="$dbm" 'BEGIN{exit !(a != "" && a + 0 == b + 0)}' && return 0
+	if [ -n "${3:-}" ]; then D "$i" iw dev "$2" set txpower auto 2>/dev/null; else iw dev "$2" set txpower auto 2>/dev/null; fi
+	sleep 0.5
+	set_txpower "$i" "$2" ${3:+ns}
+	sleep 0.5
+	log "link$i: $2 TX power was ${got:-?} dBm, wanted $dbm; re-set, now $(txpower_of "$2" ${3:+"$i"}) dBm"
+}
 txpower_of() {   # txpower_of <if> [ns-index] -> "5.00" (dBm, as the driver reports it)
 	if [ -n "${2:-}" ]; then D "$2" iw dev "$1" info 2>/dev/null; else iw dev "$1" info 2>/dev/null; fi | awk '/txpower/{print $2; exit}'
 }
@@ -346,7 +360,7 @@ link_up() {
 				D "$i" ip addr add "${STIP[i]}/24" dev "${SIF[i]}"
 				kv "link${i}_join_s" "$(($(now) - t0))"; kv "link${i}_prim_mhz" "$((prim + 1))"; kv "link${i}_join_tries" "$try"
 				kv "link${i}_channel" "$(D "$i" "$MORSE_CLI" -i "${SIF[i]}" channel -j 2>&1 | tr -d ' \n')"
-				set_txpower "$i" "${AIF[i]}"; set_txpower "$i" "${SIF[i]}" ns
+				fix_txpower "$i" "${AIF[i]}"; fix_txpower "$i" "${SIF[i]}" ns
 				kv "link${i}_txpower_dbm" "box $(txpower_of "${AIF[i]}") partner $(txpower_of "${SIF[i]}" "$i")"
 				log "link$i: joined in $(($(now) - t0)) s, TX power box $(txpower_of "${AIF[i]}") / partner $(txpower_of "${SIF[i]}" "$i") dBm"
 				return 0
@@ -422,6 +436,7 @@ sample() {   # one line per link + one Pi line; fsync so the last line survives 
 BG_PIDS=''
 teardown() {
 	local i
+	[ -n "$OUT" ] && [ -d "$OUT" ] && kv teardown_epoch "$(now)"
 	touch "$RUNDIR/stop" 2>/dev/null
 	for p in $BG_PIDS; do kill "$p" 2>/dev/null; done
 	pkill -f "iperf3 -s -p 531[0-9] -B 10.10.3" 2>/dev/null
