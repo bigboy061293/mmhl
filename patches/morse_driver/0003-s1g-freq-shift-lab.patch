@@ -1,0 +1,311 @@
+From: Mimohl project
+Subject: [PATCH] morse: optional RF frequency shift for lab tests (s1g_freq_shift)
+
+Adds a per-chip RF frequency shift so a dongle can be tested anywhere in
+the MM8108's 850-950 MHz range while the driver, mac80211 and hostapd keep
+using the normal channel plan of the configured country (US).
+
+Only the frequency given to the firmware moves: SET_CHANNEL and the hw-scan
+channel list get +shift; frequencies the firmware reports (RX status,
+channel survey, current channel, disabled-channel list) get -shift.
+Monitor-mode radiotap keeps the real RF frequency. Both ends of a link need
+the same shift.
+
+  options morse s1g_freq_shift=-52000               (all chips: US ch -> -52 MHz)
+  options morse s1g_freq_shift=0c:bf:74:00:00:01=-52000,26000
+                                                    (per MAC, bare number = default)
+  options morse s1g_shift_max_dbm=10                (TX ceiling while shifted)
+
+Shift range is limited to +/-100 MHz. While a shift is active TX power is
+capped (default 10 dBm) and the driver logs a warning. Default: no shift,
+behaviour unchanged.
+
+Lab use only. Outside 920-925 MHz the radio is not allowed to transmit over
+the air in Thailand (880-915 and 925-960 MHz are mobile bands). Use coax plus
+attenuators or a shielded box. Off-region frequencies also run without BCF
+calibration, so measured power and EVM may be off.
+
+diff --git a/command.c b/command.c
+index 7a61bed..2c36a13 100644
+--- a/command.c
++++ b/command.c
+@@ -761,7 +761,7 @@ int morse_cmd_set_channel(struct morse *mors,
+ 	morse_cmd_init(mors, &req.hdr, MORSE_CMD_ID_SET_CHANNEL, 0, sizeof(req));
+ 
+ 	/* May be 0xFFFF/0xFFFFFFFF to indicate no change */
+-	req.op_chan_freq_hz = cpu_to_le32(op_chan_freq_hz);
++	req.op_chan_freq_hz = cpu_to_le32(morse_freq_logical_to_rf_hz(mors, op_chan_freq_hz));
+ 	req.op_bw_mhz = op_bw_mhz;
+ 	req.pri_bw_mhz = pri_bw_mhz;
+ 	req.pri_1mhz_chan_idx = pri_1mhz_chan_idx;
+@@ -799,7 +799,7 @@ int morse_cmd_get_current_channel(struct morse *mors, u32 *op_chan_freq_hz,
+ 	if (ret)
+ 		return ret;
+ 
+-	*op_chan_freq_hz = le32_to_cpu(resp.op_chan_freq_hz);
++	*op_chan_freq_hz = morse_freq_rf_to_logical_hz(mors, le32_to_cpu(resp.op_chan_freq_hz));
+ 	*pri_1mhz_chan_idx = resp.pri_1mhz_chan_idx;
+ 	*op_bw_mhz = resp.op_chan_bw_mhz;
+ 	*pri_bw_mhz = resp.pri_chan_bw_mhz;
+@@ -1201,7 +1201,7 @@ int morse_cmd_get_channel_usage(struct morse *mors, struct morse_survey_rx_usage
+ 	if (ret == 0) {
+ 		record->time_listen = le64_to_cpu(resp.time_listen);
+ 		record->time_rx = le64_to_cpu(resp.busy_time);
+-		record->freq_hz = le32_to_cpu(resp.freq_hz);
++		record->freq_hz = morse_freq_rf_to_logical_hz(mors, le32_to_cpu(resp.freq_hz));
+ 		record->bw_mhz = resp.bw_mhz;
+ 		record->noise = resp.noise;
+ 	}
+@@ -1271,7 +1271,8 @@ static int morse_cmd_vendor_set_channel(struct morse *mors, int cmd_len,
+ 	int ret;
+ 	struct morse_channel_info *stored_info = &mors->custom_configs.default_bw_info;
+ 	const struct morse_dot11ah_channel *chan_s1g;
+-	u32 op_chan_freq_hz = le32_to_cpu(drv_req->op_chan_freq_hz);
++	/* morse_cli channel -c gives an absolute RF frequency: store it as logical */
++	u32 op_chan_freq_hz = morse_freq_rf_to_logical_hz(mors, le32_to_cpu(drv_req->op_chan_freq_hz));
+ 
+ 	ret = morse_cmd_tx(mors, (struct morse_cmd_resp *)drv_resp,
+ 			   (struct morse_cmd_req *)drv_req, sizeof(*drv_resp), 0, __func__);
+diff --git a/event.c b/event.c
+index 9c09463..ec2b4da 100644
+--- a/event.c
++++ b/event.c
+@@ -203,7 +203,7 @@ int morse_mac_event_recv(struct morse *mors, struct sk_buff *skb)
+ 
+ 		record.time_listen = le64_to_cpu(resp->time_listen);
+ 		record.time_rx = le64_to_cpu(resp->busy_time);
+-		record.freq_hz = le32_to_cpu(resp->freq_hz);
++		record.freq_hz = morse_freq_rf_to_logical_hz(mors, le32_to_cpu(resp->freq_hz));
+ 		record.bw_mhz = resp->bw_mhz;
+ 		record.noise = resp->noise;
+ 
+diff --git a/hw_scan.c b/hw_scan.c
+index 499164a..3d8eb8a 100644
+--- a/hw_scan.c
++++ b/hw_scan.c
+@@ -239,11 +239,13 @@ static bool hw_scan_is_sched_scan(struct morse *mors)
+  * @pwr_idx: Index into power TLV for this channel
+  * Return: packed channel
+  */
+-static __le32 morse_hw_scan_pack_channel(const struct morse_dot11ah_channel *chan,
++static __le32 morse_hw_scan_pack_channel(struct morse *mors,
++					 const struct morse_dot11ah_channel *chan,
+ 					 u8 pwr_idx)
+ {
+ 	u32 packed_channel;
+-	u32 freq_khz = HZ_TO_KHZ(morse_dot11ah_s1g_chan_to_s1g_freq(chan->ch.hw_value));
++	u32 freq_khz = HZ_TO_KHZ(morse_freq_logical_to_rf_hz(mors,
++				morse_dot11ah_s1g_chan_to_s1g_freq(chan->ch.hw_value)));
+ 	u8 op_bw_mhz = ch_flag_to_chan_bw(chan->ch.flags);
+ 	/* It is expected that the steps in @ref hw_scan_initialise_channel_and_power_lists will
+ 	 * deconstruct any non-primary channels into their primary variants.
+@@ -282,7 +284,7 @@ static u8 *hw_scan_add_channel_list_tlv(u8 *buf, struct morse_hw_scan_params *pa
+ 	for (i = 0; i < params->num_chans; i++) {
+ 		const struct morse_dot11ah_channel *chan = params->channels[i].channel;
+ 
+-		ch_list->channels[i] = morse_hw_scan_pack_channel(chan,
++		ch_list->channels[i] = morse_hw_scan_pack_channel(mors, chan,
+ 								  params->channels[i].power_idx);
+ 
+ 		MORSE_HWSCAN_DBG(mors, "[%d] : %08x (freq: %u khz, bw: %d, pwr_idx: %d)\n", i,
+diff --git a/mac.c b/mac.c
+index 77e9c7f..84676a8 100644
+--- a/mac.c
++++ b/mac.c
+@@ -144,6 +144,89 @@ static enum morse_mac_mcs10_mode mcs10_mode __read_mostly = MCS10_MODE_DISABLED;
+ module_param(mcs10_mode, uint, 0644);
+ MODULE_PARM_DESC(mcs10_mode, "MCS10 mode");
+ 
++/*
++ * Mimohl: RF frequency shift, for conducted or shielded lab tests only.
++ * Either one number in kHz for every chip ("-52000"), or a list of
++ * MAC=kHz pairs ("0c:bf:74:00:00:01=-52000,0c:bf:74:00:00:02=26000").
++ * A bare number in the list is the default for chips not named.
++ * The result must stay inside the MM8108 range of 850-950 MHz.
++ */
++static char s1g_freq_shift[256];
++module_param_string(s1g_freq_shift, s1g_freq_shift, sizeof(s1g_freq_shift), 0444);
++MODULE_PARM_DESC(s1g_freq_shift,
++		 "RF frequency shift in kHz, or MAC=kHz list (lab use only, default none)");
++
++/* TX power ceiling (dBm) applied whenever a shift is active */
++static int s1g_shift_max_dbm __read_mostly = 10;
++module_param(s1g_shift_max_dbm, int, 0644);
++MODULE_PARM_DESC(s1g_shift_max_dbm, "TX power ceiling in dBm while s1g_freq_shift is active");
++
++#define MORSE_SHIFT_MIN_KHZ	(-100000)
++#define MORSE_SHIFT_MAX_KHZ	(100000)
++
++static bool morse_mac_shift_parse_one(const char *tok, size_t len, s32 *out)
++{
++	char num[16];
++	long val;
++
++	if (len == 0 || len >= sizeof(num))
++		return false;
++	memcpy(num, tok, len);
++	num[len] = 0;
++	if (kstrtol(num, 10, &val))
++		return false;
++	if (val < MORSE_SHIFT_MIN_KHZ || val > MORSE_SHIFT_MAX_KHZ)
++		return false;
++	*out = (s32)val;
++	return true;
++}
++
++s32 morse_mac_freq_shift_khz(struct morse *mors)
++{
++	const char *p = s1g_freq_shift;
++	s32 def = 0, mine = 0;
++	bool have_mine = false;
++	char mac[18];
++
++	if (likely(mors->freq_shift_resolved))
++		return mors->freq_shift_khz;
++	if (!s1g_freq_shift[0]) {
++		mors->freq_shift_resolved = true;
++		return 0;
++	}
++	/* Wait until the chip MAC address is known */
++	if (is_zero_ether_addr(mors->macaddr))
++		return 0;
++
++	snprintf(mac, sizeof(mac), "%pM", mors->macaddr);
++	while (*p) {
++		const char *end = strchrnul(p, ',');
++		const char *eq = memchr(p, '=', end - p);
++		s32 val;
++
++		if (eq) {
++			if ((size_t)(eq - p) == strlen(mac) && !strncasecmp(p, mac, eq - p) &&
++			    morse_mac_shift_parse_one(eq + 1, end - eq - 1, &val)) {
++				mine = val;
++				have_mine = true;
++			}
++		} else if (morse_mac_shift_parse_one(p, end - p, &val)) {
++			def = val;
++		} else {
++			MORSE_ERR(mors, "s1g_freq_shift: bad entry, ignored\n");
++		}
++		p = *end ? end + 1 : end;
++	}
++
++	mors->freq_shift_khz = have_mine ? mine : def;
++	mors->freq_shift_resolved = true;
++	if (mors->freq_shift_khz)
++		MORSE_WARN(mors,
++			   "s1g_freq_shift: RF = channel %+d kHz, TX power capped at %d dBm. Lab use only: keep this radio cabled or shielded\n",
++			   mors->freq_shift_khz, s1g_shift_max_dbm);
++	return mors->freq_shift_khz;
++}
++
+ /* Enable/Disable channel survey */
+ static bool enable_survey __read_mostly = ENABLE_SURVEY_DEFAULT;
+ module_param(enable_survey, bool, 0644);
+@@ -2825,7 +2908,8 @@ static int set_hw_ignored_s1g_channels(struct ieee80211_hw *hw)
+ 
+ 	for (i = 0; i < disabled_count; i++) {
+ 		struct morse_cmd_disabled_channel_entry *channel = &resp->channels[i];
+-		u32 freq_khz = le16_to_cpu(channel->freq_100khz) * 100;
++		u32 freq_khz = morse_freq_rf_to_logical_khz(mors,
++					le16_to_cpu(channel->freq_100khz) * 100);
+ 		u32 bw_mhz = channel->bw_mhz;
+ 
+ 		if (bw_mhz) {
+@@ -3866,6 +3950,9 @@ s32 morse_mac_set_txpower(struct morse *mors, s32 power_mbm)
+ 
+ 	power_mbm = min(power_mbm, mors->tx_max_power_mbm);
+ 
++	if (morse_mac_freq_shift_khz(mors))
++		power_mbm = min(power_mbm, DBM_TO_MBM(s1g_shift_max_dbm));
++
+ 	/*
+ 	 * Make sure power does not exceed mac80211's max TX power. Compare values in dBm instead
+ 	 * of MBm to avoid truncation if power has been set by other means (e.g. regulatory rule,
+@@ -6285,7 +6372,8 @@ morse_mac_rx_status(struct morse *mors,
+ 	u8 mcs_index;
+ 	u8 nss_index;
+ 	enum dot11_bandwidth bw_idx;
+-	u32 s1g_freq_khz = KHZ100_TO_KHZ(le16_to_cpu(hdr_rx_status->freq_100khz));
++	u32 s1g_freq_khz = morse_freq_rf_to_logical_khz(mors,
++			KHZ100_TO_KHZ(le16_to_cpu(hdr_rx_status->freq_100khz)));
+ 	u32 bw_mhz;
+ #if KERNEL_VERSION(4, 12, 0) > MAC80211_VERSION_CODE
+ 	enum nl80211_chan_width chan_width = mors->hw->conf.chandef.width;
+diff --git a/mac.h b/mac.h
+index 174b146..eecaed7 100644
+--- a/mac.h
++++ b/mac.h
+@@ -434,6 +434,43 @@ void morse_mac_ecsa_beacon_tx_done(struct morse *mors, struct sk_buff *skb);
+ 
+ s32 morse_mac_set_txpower(struct morse *mors, s32 power);
+ 
++/*
++ * Mimohl RF frequency shift (lab use, conducted or shielded tests only).
++ * The driver, mac80211 and hostapd keep using the normal channel plan of the
++ * configured country. Only the frequency handed to the firmware is moved by
++ * the shift, and frequencies reported by the firmware are moved back, so the
++ * radio tunes to (logical channel + shift). Both ends of a link need the same
++ * shift. Configure with the s1g_freq_shift module parameter.
++ */
++s32 morse_mac_freq_shift_khz(struct morse *mors);
++
++static inline u32 morse_freq_logical_to_rf_hz(struct morse *mors, u32 freq_hz)
++{
++	s32 shift = morse_mac_freq_shift_khz(mors);
++
++	if (!shift || freq_hz == 0 || freq_hz == 0xFFFFFFFF)
++		return freq_hz;
++	return (u32)((s64)freq_hz + (s64)shift * 1000);
++}
++
++static inline u32 morse_freq_rf_to_logical_hz(struct morse *mors, u32 freq_hz)
++{
++	s32 shift = morse_mac_freq_shift_khz(mors);
++
++	if (!shift || freq_hz == 0 || freq_hz == 0xFFFFFFFF)
++		return freq_hz;
++	return (u32)((s64)freq_hz - (s64)shift * 1000);
++}
++
++static inline u32 morse_freq_rf_to_logical_khz(struct morse *mors, u32 freq_khz)
++{
++	s32 shift = morse_mac_freq_shift_khz(mors);
++
++	if (!shift || freq_khz == 0)
++		return freq_khz;
++	return (u32)((s64)freq_khz - shift);
++}
++
+ /**
+  * morse_mac_get_ie_pos() - Parse 802.11n and S1G skb data header and tail positions
+  * @skb: The SKB to get positions from
+diff --git a/morse.h b/morse.h
+index 9e0b009..7b93617 100644
+--- a/morse.h
++++ b/morse.h
+@@ -1315,6 +1315,10 @@ struct morse {
+ 	s32 tx_power_mbm;
+ 	s32 tx_max_power_mbm;
+ 
++	/* Mimohl: RF frequency shift for this chip (kHz), see s1g_freq_shift */
++	s32 freq_shift_khz;
++	bool freq_shift_resolved;
++
+ 	bool enable_mbssid_ie;
+ 	/* Hardware scan is enabled/disabled */
+ 	bool enable_hw_scan;
+diff --git a/wiphy.c b/wiphy.c
+index d022584..9754c1e 100644
+--- a/wiphy.c
++++ b/wiphy.c
+@@ -2470,7 +2470,8 @@ morse_wiphy_rx_mgmt(struct morse *mors,
+ 	if (!mors->wiphy_started)
+ 		return;
+ 
+-	freq_s1g = KHZ100_TO_KHZ(le16_to_cpu(hdr_rx_status->freq_100khz));
++	freq_s1g = morse_freq_rf_to_logical_khz(mors,
++			KHZ100_TO_KHZ(le16_to_cpu(hdr_rx_status->freq_100khz)));
+ 	bw_idx = morse_ratecode_bw_index_get(hdr_rx_status->morse_ratecode);
+ 	bw_s1g = morse_ratecode_bw_index_to_s1g_bw_mhz(bw_idx);
+ 	chan_s1g = morse_dot11ah_freq_khz_bw_mhz_to_chan(freq_s1g, bw_s1g);
