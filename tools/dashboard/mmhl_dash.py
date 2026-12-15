@@ -311,6 +311,7 @@ class Collector:
         self.args = args
         self.root = os.geteuid() == 0
         self.lock = threading.Lock()
+        self.apply_lock = threading.Lock()
         self.status = {}
         self.prev = {}              # key -> (t, counters) for rate deltas
         self.hist = collections.defaultdict(lambda: collections.deque(maxlen=args.history))
@@ -326,6 +327,8 @@ class Collector:
         self.conf = self._read_conf()
         self.linkd_ifaces = self._read_linkd_config()
         self.tick_ms = 0.0
+        from settings import Settings
+        self.settings = Settings(self, run)
         self._journal_history()
 
     # ---------- config / static
@@ -629,6 +632,10 @@ class Collector:
                                        round((L.get("rx_mbps") or 0) + (L.get("tx_mbps") or 0), 3),
                                        L.get("tx_mcs"), L.get("snr_db")])
         self.sys_hist.append([round(now, 1), system.get("est_mbps"), system.get("measured_mbps")])
+        try:
+            self.settings.collect(links)
+        except Exception as e:
+            print("settings read failed: %s" % e, flush=True)
         self.tick_ms = round((time.monotonic() - t0) * 1000)
         slow = {k: v for k, v in self.slow.items() if k not in ("chan", "mmrc", "linkd")}
         st = {
@@ -843,12 +850,34 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send(200, read(os.path.join(HERE, "index.html"), "index.html missing"),
                        "text/html; charset=utf-8")
+        elif path == "/api/settings":
+            with self.collector.lock:
+                snap = self.collector.settings.snapshot()
+            self._send(200, json.dumps(snap, default=str), "application/json")
         elif path == "/api/status":
             hist = "local=1" not in self.path
             self._send(200, json.dumps(self.collector.snapshot(hist), default=str),
                        "application/json")
         else:
             self._send(404, "not found", "text/plain")
+
+    def do_POST(self):
+        from settings import SettingsError
+        if self.path.split("?")[0] != "/api/settings":
+            return self._send(404, "not found", "text/plain")
+        # A custom header and JSON body: a plain cross-site form post cannot send either.
+        if self.headers.get("X-Mimohl") != "1" or "json" not in (self.headers.get("Content-Type") or ""):
+            return self._send(403, json.dumps({"error": "missing X-Mimohl header"}), "application/json")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(min(n, 65536)).decode() or "{}")
+            with self.collector.apply_lock:
+                res = self.collector.settings.apply(req)
+            self._send(200, json.dumps({"results": res}), "application/json")
+        except SettingsError as e:
+            self._send(400, json.dumps({"error": str(e)}), "application/json")
+        except Exception as e:
+            self._send(500, json.dumps({"error": "%s: %s" % (type(e).__name__, e)}), "application/json")
 
 
 def main(argv=None):
@@ -867,6 +896,10 @@ def main(argv=None):
                     help="linkd config, read for link name -> iface")
     ap.add_argument("--linkd-map", default="", help="override linkd link name -> iface, e.g. 'hl8=hl0,hl4=hl1'")
     ap.add_argument("--mimohl-conf", default="/etc/mimohl/mimohl.conf")
+    ap.add_argument("--allow-config", action="store_true",
+                    help="enable the settings panel's Apply buttons (needs root). Off by default: read-only")
+    ap.add_argument("--settings-interval", type=float, default=30.0,
+                    help="how often to re-read per-dongle settings, s")
     ap.add_argument("--demo", action="store_true", help="fake radios (for trying the page off the Pi)")
     ap.add_argument("--once", action="store_true", help="collect twice, print JSON, exit")
     a = ap.parse_args(argv)
@@ -893,7 +926,8 @@ def main(argv=None):
     Handler.collector = col
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
-    print("mmhl-dash %s on http://%s:%d/ (root=%s)" % (VERSION, a.bind, a.port, os.geteuid() == 0),
+    print("mmhl-dash %s on http://%s:%d/ (root=%s, settings %s)" % (
+        VERSION, a.bind, a.port, os.geteuid() == 0, "CHANGEABLE" if a.allow_config else "read-only"),
           flush=True)
     try:
         srv.serve_forever()

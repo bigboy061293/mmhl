@@ -63,6 +63,27 @@ th { color: var(--ink2); font-weight: 500; font-size: 12px; }
 .reason { font-size: 12px; color: var(--ink2); margin-top: 4px; }
 #err { color: var(--crit); }
 details summary { cursor: pointer; color: var(--ink2); }
+.sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(390px, 1fr)); gap: 14px; }
+.set h3 { font-size: 16px; margin: 0 0 2px; }
+.set fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0 0; padding: 6px 10px 10px; }
+.set legend { font-size: 12px; color: var(--ink2); padding: 0 4px; }
+.row { display: grid; grid-template-columns: 112px 1fr; gap: 6px; align-items: center; margin-top: 6px; }
+.row label { font-size: 12px; color: var(--ink2); }
+.row .now { font-size: 11px; color: var(--ink2); grid-column: 2; margin-top: -3px; }
+input, select { font: inherit; font-size: 13px; padding: 2px 4px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 4px; max-width: 100%; }
+input[type=number] { width: 80px; }
+input:disabled, select:disabled { opacity: .55; }
+button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 5px; border: 1px solid var(--s1);
+  background: var(--s1); color: #fff; cursor: pointer; margin-top: 8px; }
+button.sec { background: transparent; color: var(--ink); border-color: var(--axis); }
+button:disabled { opacity: .5; cursor: default; }
+.confirm { margin-top: 8px; padding: 8px; border: 1px solid var(--serious); border-radius: 6px; font-size: 12px; }
+.res { font-size: 12px; margin-top: 6px; }
+.res .ok { color: var(--good); } .res .no { color: var(--crit); }
+.note { font-size: 12px; color: var(--ink2); margin-top: 4px; }
+.banner { padding: 6px 10px; border: 1px solid var(--warn); border-radius: 6px; font-size: 13px; margin-bottom: 10px; }
+
 </style>
 </head>
 <body>
@@ -80,6 +101,12 @@ details summary { cursor: pointer; color: var(--ink2); }
     <div class="chart big" id="syschart"></div>
   </section>
   <section class="links" id="links"></section>
+  <section class="card"><h2>Dongle settings</h2>
+    <div id="setbanner"></div>
+    <div class="sets" id="sets"></div>
+    <details style="margin-top:12px"><summary>Driver parameters (shared by all dongles, change needs a driver reload: read-only here)</summary>
+      <table id="modparams" class="small"></table></details>
+  </section>
   <div class="cols">
     <section class="card"><h2>Pi health</h2><table id="pi"></table></section>
     <section class="card"><h2>Failover and link history</h2><table id="events"></table></section>
@@ -259,6 +286,8 @@ function eventsTable(st) {
   if (!ev.length) return `<tr><td class="muted">No switches or link changes since the dashboard started.</td></tr>`;
   return `<tr><th>Time</th><th>Event</th><th>Detail</th></tr>` + ev.map((e) => e.kind === "failover"
     ? `<tr><td>${tstr(e.t)}</td><td><b>switch</b> ${esc(e.from || "–")} → <b>${esc(e.to || "none")}</b></td><td class="small">${esc(e.reason)} <span class="muted">(${esc(e.src)})</span></td></tr>`
+    : e.kind === "settings"
+    ? `<tr><td>${tstr(e.t)}</td><td><b>settings</b> ${esc(e.link)} (${esc(e.from)})</td><td class="small">${esc(e.to)}</td></tr>`
     : `<tr><td>${tstr(e.t)}</td><td>${esc(e.link)}: ${esc(e.from)} → ${esc(e.to)}</td><td></td></tr>`).join("");
 }
 
@@ -302,6 +331,155 @@ async function poll() {
     $("err").textContent = "dashboard unreachable: " + e;
   } finally { busy = false; }
 }
+
+// ---------------------------------------------------------------- settings
+let SET = null;            // last /api/settings
+const dirty = new Set();   // link ids with unsaved edits: don't re-render those
+const opt = (v, t, sel) => `<option value="${esc(v)}"${sel ? " selected" : ""}>${esc(t)}</option>`;
+
+function setCard(id, s, allow) {
+  if (s.error) return `<section class="card set" data-id="${esc(id)}"><h3>${esc(id)}</h3><div class="bad">${esc(s.error)}</div></section>`;
+  const dis = allow ? "" : "disabled";
+  const tpAuto = s.conf ? s.conf.txpower === "auto" : false;
+  const duty = s.duty || {};
+  const rate = s.rate || {mode: "auto"};
+  const rows = s.rate_rows || [];
+  const rdis = allow && s.radio_editable ? "" : "disabled";
+  const c = s.conf;
+  const row = (label, input, now) => `<div class="row"><label>${label}</label><div>${input}</div>${now ? `<div class="now">${now}</div>` : ""}</div>`;
+  let h = `<section class="card set" data-id="${esc(id)}">
+    <h3>${esc(id)}</h3><div class="small muted">${esc(s.phy || "")}${s.ns ? " · namespace " + esc(s.ns) : ""}</div>
+    <fieldset data-group="live"><legend>Live (applies now, no restart)</legend>
+    ${row("TX power", `<select name="txmode" ${dis}>${opt("fixed", "fixed", !tpAuto)}${opt("auto", "auto (max allowed)", tpAuto)}</select>
+        <input type="number" name="txpower" min="0" max="30" step="1" value="${s.txpower_dbm != null ? Math.round(s.txpower_dbm) : ""}" ${dis}> dBm`,
+        `now ${f(s.txpower_dbm, 0, " dBm")}${c ? " · saved in conf: " + esc(c.txpower ?? "none") : ""} · driver caps at the channel limit`)}
+    ${row("MCS / rate", `<select name="rate" ${dis}>${opt("auto", "auto (rate control)", rate.mode === "auto")}${rows.map((r) =>
+        opt(r.index, `fixed: MCS ${r.mcs} · ${r.bw} · ${r.gi}`, rate.mode === "fixed" && rate.index === r.index)).join("")}</select>`,
+        rate.mode === "fixed" ? `fixed to ${esc(rate.label)} until the peer re-associates` : (rows.length ? "auto. Back to auto re-associates the peer (a few s outage)" : "no rate table yet (no peer)"))}
+    ${row("Duty cycle", `<select name="dutyon" ${dis}>${opt("off", "off (100%)", !duty.enabled)}${opt("on", "limit to", duty.enabled)}</select>
+        <input type="number" name="dutypct" min="0.01" max="100" step="0.1" value="${duty.pct ?? 100}" ${dis}> %
+        <select name="dutymode" ${dis}>${opt("spread", "spread", duty.mode !== "burst")}${opt("burst", "burst", duty.mode === "burst")}</select>`,
+        duty.pct != null ? `now ${f(duty.pct, 1)}% ${esc(duty.mode || "")}` : "")}
+    ${row("RTS threshold", `<input name="rts" value="${esc(s.rts ?? "off")}" size="6" ${dis}> bytes or off`)}
+    ${row("Retry limits", `short <input type="number" name="retry_short" min="1" max="255" value="${s.retry_short ?? ""}" ${dis}>
+        long <input type="number" name="retry_long" min="1" max="255" value="${s.retry_long ?? ""}" ${dis}>`)}
+    ${row("Power save", `<select name="power_save" ${dis}>${opt("off", "off", s.power_save !== "on")}${opt("on", "on", s.power_save === "on")}</select>`)}
+    ${Object.entries((SET && SET.chip_params) || {}).map(([k, p]) => row(k.replace(/_/g, " "),
+        `<input type="number" name="${k}" min="${p.min}" max="${p.max}" value="${s[k] ?? ""}" ${dis}>`, esc(p.help))).join("")}
+    <button data-act="live" ${dis}>Apply live settings</button>
+    </fieldset>`;
+  if (c) {
+    const chans = ((SET && SET.channels) || {})[String(c.bw)] || [];
+    h += `<fieldset data-group="radio"><legend>Radio (restarts this radio)</legend>
+    ${row("Mode", `<select name="role" ${rdis}>${opt("ap", "AP (access point)", c.role === "ap")}${opt("sta", "STA (station)", c.role === "sta")}</select>`)}
+    ${row("Bandwidth", `<select name="bw" ${rdis}>${[1, 2, 4, 8].map((b) => opt(b, b + " MHz", c.bw === b)).join("")}</select>`)}
+    ${row("Channel", `<select name="ch" ${rdis}>${chans.map((x) => opt(x.ch, `ch ${x.ch} · ${x.freq.toFixed(1)} MHz`, x.ch === c.ch)).join("")}</select>`,
+        "US channels; BCF-disabled band edges left out. STA follows the AP's channel")}
+    ${row("Primary width", `<select name="prim" ${rdis}>${opt(1, "1 MHz", c.prim === 1)}${opt(2, "2 MHz", c.prim === 2)}</select>`)}
+    ${row("Primary 1 MHz index", `<input type="number" name="primidx" min="0" max="${c.bw - 1}" value="${c.primidx}" ${rdis}>`)}
+    ${row("Short GI", `<input type="checkbox" name="sgi" ${c.sgi ? "checked" : ""} ${rdis}>`)}
+    ${row("Beacon interval", `<input type="number" name="beacon_int" min="15" max="1000" value="${c.beacon_int}" ${rdis}> TU`)}
+    ${row("DTIM period", `<input type="number" name="dtim" min="1" max="255" value="${c.dtim}" ${rdis}>`)}
+    ${s.radio_editable ? "" : `<div class="note">Read-only: ${esc(s.radio_why)}</div>`}
+    <button data-act="radio" ${rdis}>Apply and restart radio…</button>
+    <div class="confirm" hidden>This writes the new values to ${esc(SET.conf_path)} and restarts mimohl-radio@${esc(s.if)}.
+      The link drops for about 10 s. The far end must use the same channel and bandwidth, or this link stays down.
+      <br><button data-act="radio-go">Restart ${esc(s.if)}</button> <button class="sec" data-act="radio-cancel">Cancel</button></div>
+    </fieldset>`;
+  } else {
+    h += `<div class="note">Channel, mode and bandwidth: ${esc(s.radio_why || "not managed by mimohl.conf")}.</div>`;
+  }
+  return h + `<div class="res"></div></section>`;
+}
+
+function liveValues(card, s) {
+  const g = (n) => card.querySelector(`[name="${n}"]`);
+  const v = {};
+  const txm = g("txmode").value, txp = g("txpower").value;
+  const tpAutoNow = s.conf ? s.conf.txpower === "auto" : false;
+  if (txm === "auto" && !tpAutoNow) v.txpower = "auto";
+  if (txm === "fixed" && txp !== "" && (tpAutoNow || Math.round(+txp) !== Math.round(s.txpower_dbm ?? -99))) v.txpower = txp;
+  const r = g("rate").value, rm = s.rate || {mode: "auto"};
+  if (r === "auto" ? rm.mode !== "auto" : !(rm.mode === "fixed" && String(rm.index) === r)) v.rate = r;
+  const d = s.duty || {};
+  const don = g("dutyon").value === "on", dp = +g("dutypct").value, dm = g("dutymode").value;
+  if (!don && d.enabled) v.duty = "off";
+  if (don && (!d.enabled || dp !== d.pct || dm !== (d.mode || "spread"))) v.duty = {pct: dp, mode: dm};
+  if (g("rts").value.trim() !== String(s.rts ?? "off")) v.rts = g("rts").value.trim();
+  for (const k of ["retry_short", "retry_long", ...Object.keys(SET.chip_params || {})]) {
+    const el = g(k); if (el && el.value !== "" && +el.value !== s[k]) v[k] = el.value;
+  }
+  if (g("power_save").value !== (s.power_save || "off")) v.power_save = g("power_save").value;
+  return v;
+}
+
+function radioValues(card) {
+  const g = (n) => card.querySelector(`fieldset[data-group=radio] [name="${n}"]`);
+  return {role: g("role").value, bw: +g("bw").value, ch: +g("ch").value, prim: +g("prim").value,
+          primidx: +g("primidx").value, sgi: g("sgi").checked, beacon_int: +g("beacon_int").value, dtim: +g("dtim").value};
+}
+
+async function postSettings(card, body) {
+  const res = card.querySelector(".res");
+  res.innerHTML = "applying…";
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Mimohl": "1"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (j.error) { res.innerHTML = `<span class="no">✕ ${esc(j.error)}</span>`; return; }
+    res.innerHTML = j.results.map((x) => `<div class="${x.ok ? "ok" : "no"}">${x.ok ? "✓" : "✕"} ${esc(x.what)}: ${esc(x.msg || (x.ok ? "done" : "failed"))}</div>`).join("");
+    dirty.delete(body.id);
+    setTimeout(() => loadSettings(true, body.id), 2500);
+  } catch (e) { res.innerHTML = `<span class="no">✕ ${esc(e)}</span>`; }
+}
+
+async function loadSettings(force, keepMsgFor) {
+  let j;
+  try { j = await (await fetch("/api/settings", {cache: "no-store"})).json(); } catch (e) { return; }
+  SET = j;
+  $("setbanner").innerHTML = j.allow ? "" : `<div class="banner">▲ Read-only: ${esc(j.allow_why)}. Start the dashboard as root with <code>--allow-config</code> to change settings.</div>`;
+  const box = $("sets");
+  for (const [id, s] of Object.entries(j.links || {})) {
+    if (dirty.has(id) && !force) continue;
+    let card = box.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const msg = card && keepMsgFor === id ? card.querySelector(".res").innerHTML : "";
+    const html = setCard(id, s, j.allow);
+    if (card) card.outerHTML = html; else box.insertAdjacentHTML("beforeend", html);
+    card = box.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (msg) card.querySelector(".res").innerHTML = msg;
+  }
+  for (const card of [...box.children]) if (!(card.dataset.id in (j.links || {}))) card.remove();
+  $("modparams").innerHTML = Object.entries(j.module || {}).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("") || "<tr><td>driver not loaded or not readable</td></tr>";
+}
+
+$("sets").addEventListener("input", (e) => {
+  const card = e.target.closest(".set"); if (!card) return;
+  dirty.add(card.dataset.id);
+  if (e.target.name === "bw") {   // refill channel list for the new width
+    const bw = e.target.value, sel = card.querySelector('[name="ch"]');
+    sel.innerHTML = ((SET.channels || {})[bw] || []).map((x) => opt(x.ch, `ch ${x.ch} · ${x.freq.toFixed(1)} MHz`)).join("");
+    card.querySelector('[name="primidx"]').max = bw - 1;
+    if (bw === "1") card.querySelector('[name="prim"]').value = "1";
+  }
+});
+$("sets").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const card = b.closest(".set"), id = card.dataset.id, s = SET.links[id];
+  if (b.dataset.act === "live") {
+    const v = liveValues(card, s);
+    if (!Object.keys(v).length) { card.querySelector(".res").textContent = "Nothing changed."; return; }
+    postSettings(card, {id, group: "live", values: v});
+  } else if (b.dataset.act === "radio") {
+    card.querySelector(".confirm").hidden = false;
+  } else if (b.dataset.act === "radio-cancel") {
+    card.querySelector(".confirm").hidden = true;
+  } else if (b.dataset.act === "radio-go") {
+    card.querySelector(".confirm").hidden = true;
+    postSettings(card, {id, group: "radio", values: radioValues(card)});
+  }
+});
+loadSettings(true);
+setInterval(() => loadSettings(false), 15000);
+
 poll();
 setInterval(poll, 2000);
 window.addEventListener("resize", () => { for (const k in charts) render(charts[k]); });

@@ -8,7 +8,91 @@ import math
 import random
 import time
 
+import os
+import tempfile
+
 from mmhl_dash import Collector, parse_mmrc_csv, s1g_rate, split_ns_dump
+from settings import Settings, read_conf
+
+DEMO_CONF = """# demo mimohl.conf
+COUNTRY=US
+ROLE=ap
+IF_PREFIX=hl
+SSID_BASE=mimohl
+RADIO0="8 44"
+RADIO1="4 24"
+RADIO2="2 10"
+RADIO3="1 5"
+TXPOWER0="10"
+TXPOWER1="5"
+"""
+
+
+class DemoSettings(Settings):
+    """Pretends to run commands: keeps the radio state in memory."""
+
+    def __init__(self, c):
+        super().__init__(c, self.fake_run)
+        self.state = {r[0]: {"tx": [10, 5, 10, 10][i], "ps": "off", "rts": "off", "rs": 7, "rl": 4,
+                             "duty": 100.0, "bl": 15, "ack": 300} for i, r in enumerate(RADIOS)}
+        self.phy2if = {"phy%d" % (13 + i): r[0] for i, r in enumerate(RADIOS)}
+
+    def fake_run(self, cmd, timeout=3.0, ns=None):
+        if cmd[:2] == ["iw", "dev"]:
+            st = self.state.get(cmd[2], {})
+            if cmd[3:] == ["get", "power_save"]:
+                return "Power save: %s\n" % st.get("ps", "off")
+        if cmd[:2] == ["iw", "phy"]:
+            st = self.state.get(self.phy2if.get(cmd[2]), {})
+            return "\tRetry short limit: %d\n\tRetry long limit: %d\n%s" % (
+                st.get("rs", 7), st.get("rl", 4), "\tRTS threshold: %s\n" % st["rts"] if st.get("rts") != "off" else "")
+        if cmd[0] == "morse_cli":
+            st = self.state.get(cmd[2], {})
+            if cmd[3] == "duty_cycle":
+                return "Mode: spread\nConfigured duty cycle: %.2f%%\n" % st.get("duty", 100)
+            if cmd[3] == "get":
+                return "%s: %d \n" % (cmd[4], st.get({"beacon_loss_count": "bl", "ack_timeout_adjust": "ack"}[cmd[4]], 0))
+        return ""
+
+    def read_file(self, path):
+        if path.endswith("mmrc_table_csv"):
+            ifn = self.phy2if.get(path.split("/")[-3])
+            r = next(x for x in RADIOS if x[0] == ifn)
+            out = "bandwidth,guard,evidence,rate_selection,mcs,ss,index,airtime,max_throughput,average_throughput,probability,last_retry,last_success,last_attempts,total_success,total_attempts,mpdu_success,mpdu_attempts,ampdu_attempts,ampdu_success,ampdu_evidence,ampdu_prob,mac_address\n"
+            i = 0
+            for mcs in range(10 if r[1] != 2 else 9):
+                for gi in ("LGI", "SGI"):
+                    out += "%dMHz,%s,0,,%d,1,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,18:9b:a5:19:20:%02x\n" % (
+                        r[1], gi, mcs, i, RADIOS.index(r))
+                    i += 1
+            return out
+        if "/sys/module/morse/parameters/" in path:
+            return {"country": "US", "bcf": "bcf_mf15457.bin", "mcs10_mode": "0", "mcs_mask": "1023",
+                    "enable_sgi_rc": "Y", "enable_fixed_rate": "N", "fixed_mcs": "4", "fixed_bw": "2",
+                    "enable_ps": "N", "enable_watchdog": "Y", "max_txq_len": "32"}.get(path.rsplit("/", 1)[1], "")
+        return ""
+
+    def write_file(self, path, value):
+        return True, ""
+
+    def exec(self, cmd, ns=None, timeout=5):
+        if cmd[:2] == ["iw", "dev"] and cmd[3:5] == ["set", "txpower"]:
+            self.state[cmd[2]]["tx"] = int(cmd[6]) // 100 if cmd[5] == "fixed" else 22
+        elif cmd[:2] == ["iw", "dev"] and cmd[3:5] == ["set", "power_save"]:
+            self.state[cmd[2]]["ps"] = cmd[5]
+        elif cmd[:2] == ["iw", "phy"]:
+            st = self.state[self.phy2if[cmd[2]]]
+            if cmd[4] == "rts":
+                st["rts"] = cmd[5]
+            else:
+                a = dict(zip(cmd[5::2], cmd[6::2]))
+                st["rs"] = int(a.get("short", st["rs"]))
+                st["rl"] = int(a.get("long", st["rl"]))
+        elif cmd[0] == "morse_cli" and cmd[3] == "duty_cycle":
+            self.state[cmd[2]]["duty"] = 100.0 if cmd[4] == "disable" else float(cmd[5])
+        elif cmd[0] == "morse_cli" and cmd[3] == "set":
+            self.state[cmd[2]][{"beacon_loss_count": "bl", "ack_timeout_adjust": "ack"}[cmd[4]]] = int(cmd[5])
+        return True, "(demo) " + " ".join(cmd)
 
 RADIOS = [  # if, bw, freq MHz, base rssi, mac
     ("hl0", 8, 924.0, -62, "18:9b:a5:19:10:00"),
@@ -24,8 +108,13 @@ class DemoCollector(Collector):
         self.t0 = time.time()
         self.ctr = {r[0]: [0, 0, 0, 0, 0, 0] for r in RADIOS}
         self.active = "link8"
+        fd, args.mimohl_conf = tempfile.mkstemp(prefix="mimohl-demo-", suffix=".conf")
+        with os.fdopen(fd, "w") as f:
+            f.write(DEMO_CONF)
         super().__init__(args)
         self.root = True
+        self.conf = read_conf(args.mimohl_conf)
+        self.settings = DemoSettings(self)
 
     def _journal_history(self):
         pass
@@ -68,7 +157,8 @@ class DemoCollector(Collector):
             text = ("@@IF %s\n@@drv morse_usb\n@@usb 1-1.%d:1.0\n@@mac %s\n@@oper up\n"
                     "@@stats %d %d %d %d 0 0 0 0\n@@ip 10.4%d.0.1/24\n@@info\nInterface %s\n"
                     "\ttype AP\n\twiphy %d\n\ttxpower %d.00 dBm\n@@sta\n%s@@link\n@@survey\n") % (
-                ifn, i + 1, mac, c[0], c[1], c[2], c[2], i, ifn, 13 + i, [10, 5, 10, 10][i], sta)
+                ifn, i + 1, mac, c[0], c[1], c[2], c[2], i, ifn, 13 + i,
+                self.settings.state[ifn]["tx"] if hasattr(self, "settings") and hasattr(self.settings, "state") else 10, sta)
             for name, d in split_ns_dump(text).items():
                 L = self.build_link(now, None, d)
                 L["freq_mhz"], L["width_mhz"] = f, bw
@@ -122,7 +212,8 @@ class DemoCollector(Collector):
                           for i in range(4)],
             "morse_loaded": True, "morse_version": None, "morse_refcnt": "0",
             "phys": ["phy0", "phy13", "phy14", "phy15", "phy16"],
-            "services": {"mmhl-failover": "active", "soak4": "inactive"},
+            "services": {"mmhl-failover": "active", "soak4": "inactive", "mimohl-radio@hl0": "active",
+                         "mimohl-radio@hl1": "active", "mimohl-radio@hl2": "active", "mimohl-radio@hl3": "active"},
             "procs": [], "linkd": ld, "wg": [], "chan": {}, "mmrc": mmrc,
         }
 

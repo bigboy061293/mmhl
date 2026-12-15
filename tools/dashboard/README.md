@@ -7,7 +7,8 @@ library and one HTML file: no pip, no CDN, works on a Pi with no internet.
 ```
 sudo python3 tools/dashboard/mmhl_dash.py                 # http://<pi>:8080/
 sudo python3 tools/dashboard/mmhl_dash.py --peer 192.168.1.51   # add the far-end Pi
-python3 tools/dashboard/mmhl_dash.py --demo --port 8099   # fake radios, any PC
+python3 tools/dashboard/mmhl_dash.py --demo --allow-config --port 8099   # fake radios, any PC
+sudo python3 tools/dashboard/mmhl_dash.py --allow-config   # let the page change settings
 sudo python3 tools/dashboard/mmhl_dash.py --once          # print one JSON snapshot
 ```
 
@@ -36,6 +37,27 @@ mimohl-radio@), linkd and WireGuard state, the far-end Pi's summary.
 what the dashboard sees), link up/down changes, and kernel log lines about the
 driver, USB, power and lockups.
 
+**Dongle settings** (one card per radio). Read-only unless the dashboard
+runs as root with `--allow-config`; then each card has Apply buttons.
+
+| Setting | How it is applied | Restart? |
+|---|---|---|
+| TX power, fixed dBm or auto | `iw dev X set txpower`; also saved as `TXPOWER<n>` in mimohl.conf, which mimohl-radio-run re-applies after association | no |
+| MCS / rate, auto or fixed (MCS × BW × GI row of the rate table) | writes the row index to debugfs `morse/fixed_rate`. The driver only returns to auto when the peer re-associates, so "auto" deauthenticates the peer (AP) or disconnects (STA): a few seconds' outage. Applies to every peer of that radio | no |
+| Duty cycle on/off, %, spread/burst | `morse_cli duty_cycle` | no |
+| RTS threshold, short/long retry limits | `iw phy phyN set rts / retry` | no |
+| Power save | `iw dev X set power_save` | no |
+| beacon_loss_count, ack_timeout_adjust | `morse_cli set` | no |
+| Mode (AP/STA), bandwidth, channel, primary width, primary 1 MHz index, short GI, beacon interval, DTIM | per-radio keys in /etc/mimohl/mimohl.conf (`RADIO<n>`, `ROLE<n>`, `PRIM<n>`, `PRIMIDX<n>`, `SGI<n>`, `BEACON_INT<n>`, `DTIM<n>`), then `systemctl restart mimohl-radio@X` | yes, ~10 s |
+
+Channel choices are the US S1G channels with the BCF-disabled band edges left
+out. Radio settings are only offered for hl0..hl3 run by mimohl-radio@ (not for
+soak-test radios, whose script owns their config). The far end must be
+changed to the same channel by hand (or on its own dashboard). Driver module
+parameters (country, BCF, mcs10_mode, mcs_mask, fixed-rate params...) are
+shared by all dongles and need a driver reload, so they are only shown. Every
+change is logged in the history table and the service journal.
+
 ## Where the numbers come from
 
 | Field | Source |
@@ -58,10 +80,12 @@ busy time and linkd probe loss, not in the noise column.
 
 ## Load and safety
 
-- Read-only: it runs only `iw ... info/link/station dump/survey dump`,
+- Read-only by default (see Dongle settings for `--allow-config`). Changes
+  need a POST with a custom header, so a link or form on another site can't
+  trigger one; there is still no login, so only enable it on the bench LAN.
+- Monitoring runs only `iw ... info/link/station dump/survey dump`,
   `morse_cli channel`, `vcgencmd get_*/measure_*`, `dmesg`, `wg show`,
-  `systemctl is-active`, and reads files. There are no buttons and no write
-  endpoints.
+  `systemctl is-active`, and reads files. Without `--allow-config` there are no write endpoints.
 - Fast poll every 2 s: one shell per network namespace that dumps every Morse
   interface. Slow poll every 10 s: morse_cli, debugfs, vcgencmd, dmesg,
   services. The systemd unit runs it at nice 10, idle I/O, 15 % CPU cap.
@@ -82,5 +106,6 @@ differently from the interfaces, the dashboard reads the name -> iface mapping f
 
 - `mmhl_dash.py`: collector, parsers and HTTP server
 - `index.html`: the page (plain JS, canvas graphs, light and dark)
+- `settings.py`: reading and applying per-dongle settings
 - `demo.py`: synthetic radios with a sweeping jammer, for `--demo`
 - `mmhl-dash.service`: systemd unit

@@ -6,6 +6,8 @@ After=network-online.target
 # Root is needed to look inside network namespaces (soak tests), run morse_cli
 # and read debugfs. The dashboard only reads; it never changes radio state.
 ExecStart=/usr/bin/python3 /opt/mmhl/dashboard/mmhl_dash.py --port 8080
+# Settings panel is read-only unless you add --allow-config (then the page can
+# change TX power, rate, duty cycle, channel, mode... on every radio).
 # Add the far-end Pi to show "RX power at far end", e.g.:
 # ExecStart=/usr/bin/python3 /opt/mmhl/dashboard/mmhl_dash.py --port 8080 --peer 192.168.1.51
 Restart=on-failure

@@ -18,6 +18,17 @@ case "$idx" in [0-3]) ;; *) echo "$IF is not ${IF_PREFIX}0..3" >&2; exit 1 ;; es
 plan_var="RADIO$idx"
 read -r BW CH <<<"${!plan_var}"
 
+# Optional per-radio overrides (the dashboard's settings panel writes these):
+#   ROLE<n>=ap|sta  PRIM<n>=1|2 (primary MHz)  PRIMIDX<n>=0..BW-1
+#   SGI<n>=1|0  BEACON_INT<n>=TU  DTIM<n>=n  TXPOWER<n>=dBm|auto
+pick() { local v="$1$idx"; echo "${!v:-$2}"; }
+ROLE=$(pick ROLE "$ROLE")
+BEACON_INT=$(pick BEACON_INT 100)
+DTIM=$(pick DTIM 1)
+PRIMIDX=$(pick PRIMIDX 0)
+# SGI off: leave s1g_capab out (no short GI advertised)
+if [ "$(pick SGI 1)" = 1 ]; then S1G_CAPAB="s1g_capab=[SHORT-GI-ALL]"; else S1G_CAPAB="#s1g_capab (short GI off)"; fi
+
 # US global operating classes (IEEE 802.11 Table E-4, as used by Morse hostapd):
 case "$BW" in
 	1) OPCLASS=68; PRIM=0 ;;   # 1 MHz primary
@@ -26,11 +37,34 @@ case "$BW" in
 	8) OPCLASS=71; PRIM=1 ;;
 	*) echo "bad bandwidth $BW for $IF" >&2; exit 1 ;;
 esac
+# s1g_prim_chwidth: 0 = 1 MHz primary, 1 = 2 MHz primary
+case "$(pick PRIM "")" in 1) PRIM=0 ;; 2) [ "$BW" != 1 ] && PRIM=1 ;; esac
 [ "$COUNTRY" = US ] || echo "WARNING: op_class table above is for US; check docs/research.md for $COUNTRY" >&2
 
 SSID="${SSID_BASE}-$idx"
 mkdir -p "$RUN"; chmod 700 "$RUN"
 ip link set "$IF" up || true
+
+# TX power: a power set before association is lost when the STA joins, so keep
+# re-applying TXPOWER<n> from the conf (re-read each round, so the dashboard
+# can change it). Runs beside the daemon; ends when the daemon (same PID) ends.
+(
+	set +eu +o pipefail
+	daemon=$$
+	while kill -0 "$daemon" 2>/dev/null; do
+		sleep 10
+		# shellcheck disable=SC1090
+		want=$( . "$CONF" 2>/dev/null; v="TXPOWER$idx"; echo "${!v:-}" )
+		[ -n "$want" ] || continue
+		have=$(iw dev "$IF" info 2>/dev/null | awk '/txpower/{print int($2); exit}')
+		[ -n "$have" ] || continue      # not on a channel yet
+		if [ "$want" = auto ]; then
+			: # leave auto alone: we can't tell auto from a fixed value equal to the limit
+		elif [ "$have" != "$want" ]; then
+			iw dev "$IF" set txpower fixed "$((want * 100))" 2>/dev/null
+		fi
+	done
+) &
 
 if [ "$ROLE" = ap ]; then
 	cfg="$RUN/hostapd-$IF.conf"
@@ -47,11 +81,11 @@ ieee80211ah=1
 channel=$CH
 op_class=$OPCLASS
 s1g_prim_chwidth=$PRIM
-s1g_prim_1mhz_chan_index=0
-s1g_capab=[SHORT-GI-ALL]
+s1g_prim_1mhz_chan_index=$PRIMIDX
+$S1G_CAPAB
 ssid=$SSID
-beacon_int=100
-dtim_period=1
+beacon_int=$BEACON_INT
+dtim_period=$DTIM
 wmm_enabled=1
 auth_algs=1
 wpa=2
