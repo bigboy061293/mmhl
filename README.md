@@ -69,6 +69,7 @@ sudo mimohl-status
 - Built with `CONFIG_MORSE_USER_ACCESS`, only the first dongle probes. We build without it.
 - A module-wide beacon IRQ mask lets one AP going down stop the others' beacons. Patched.
 - The YAPS USB transfer arrays were module-wide too: two dongles under traffic corrupt each other's packets ("yaps packet leak") and lock up the host. Patched (0002), confirmed on hardware.
+- Optional lab-only RF shift (0003, off by default) moves dongles anywhere in the chip's 850-950 MHz range for cabled tests. Outside 920-925 MHz it must not go on air in Thailand. See tools/freqshift/README.md.
 - Driver module options are shared by all dongles: never set a MAC suffix; BCF comes per dongle from OTP.
 - Four dongles at full TX power can exceed the Pi 4's 1.2 A USB budget. Use a powered hub.
 
