@@ -46,6 +46,10 @@ S1G_RATES = {
     8: [2.925, 5.85, 8.775, 11.7, 17.55, 23.4, 26.325, 29.25, 35.1, 39.0],
 }
 
+# mac80211 width the Morse driver uses for each S1G width (seen on hardware:
+# 8 MHz MCS9 SGI = 866.7 "VHT160", 4 MHz MCS7 SGI = 325 "VHT80", 2 MHz = 40, 1 MHz = 20).
+STANDIN_BW = {20: 1, 40: 2, 80: 4, 160: 8}
+
 THROTTLE_BITS = {
     0: "under-voltage now", 1: "ARM freq capped now", 2: "throttled now",
     3: "soft temp limit now", 16: "under-voltage since boot",
@@ -709,8 +713,12 @@ class Collector:
         if L.get("rssi_dbm") is not None and L.get("noise_dbm") is not None:
             L["snr_db"] = round(L["rssi_dbm"] - L["noise_dbm"], 1)
         tr = main.get("tx_rate") or {}
-        bw = tr.get("bw_mhz") or L.get("width_mhz")
-        phy = tr.get("mbps") or s1g_rate(bw, tr.get("mcs"), tr.get("sgi"))
+        # iw reports Morse rates as 5 GHz stand-ins (8 MHz MCS9 SGI shows as
+        # "866.7 MBit/s ... 160MHz"), so rebuild the S1G rate from MCS and width.
+        bw = L.get("width_mhz") or STANDIN_BW.get(tr.get("bw_mhz")) or tr.get("bw_mhz")
+        phy = s1g_rate(bw, tr.get("mcs"), tr.get("sgi"))
+        if phy is None and tr.get("mbps") and (tr.get("bw_mhz") or 0) <= 8:
+            phy = tr["mbps"]
         L["phy_mbps"] = phy
         if phy:
             per = main.get("per") or 0.0
