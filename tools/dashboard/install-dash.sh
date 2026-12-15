@@ -38,7 +38,7 @@ for _ in range(20):          # first poll takes a few seconds
         d = json.load(urllib.request.urlopen("http://127.0.0.1:%s/api/status" % sys.argv[1], timeout=5))
     except OSError:
         continue
-    if "system" in d:
+    if "system" in d and d.get("host"):
         break
 print("host", d.get("host"), "| mode", d["system"]["mode"], "| radios", len(d["links"]),
       "| tick ms", d.get("tick_ms"), "| error", d.get("error"))

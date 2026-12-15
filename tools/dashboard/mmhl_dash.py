@@ -424,9 +424,12 @@ class Collector:
             "mode": {"AP": "AP", "managed": "STA"}.get(info.get("type"), info.get("type")),
             "phy": info.get("phy"), "ssid": info.get("ssid") or (link or {}).get("ssid"),
             "txpower_dbm": info.get("txpower_dbm"),
-            "freq_mhz": info.get("freq_mhz") or (link or {}).get("freq_mhz")
-                        or (survey or {}).get("freq_mhz"),
-            "width_mhz": info.get("width_mhz"), "channel_line": info.get("channel_line"),
+            # The Morse driver shows S1G channels to mac80211 as 5 GHz stand-ins
+            # (e.g. 5180 MHz, width 160); only morse_cli gives the real S1G channel.
+            "freq_mhz": next((f for f in (info.get("freq_mhz"), (link or {}).get("freq_mhz"),
+                              (survey or {}).get("freq_mhz")) if f and f < 2000), None),
+            "width_mhz": info.get("width_mhz") if (info.get("freq_mhz") or 0) < 2000 else None,
+            "channel_line": info.get("channel_line"),
             "counters": {"rx_bytes": st[0], "tx_bytes": st[1], "rx_errors": st[4],
                          "tx_errors": st[5], "rx_dropped": st[6], "tx_dropped": st[7]},
         }
@@ -558,8 +561,10 @@ class Collector:
         s["phys"] = sorted(os.listdir("/sys/class/ieee80211")) if os.path.isdir("/sys/class/ieee80211") else []
         # services / mode
         svc = {}
-        for u in ("mmhl-failover", "soak4", "hostapd_s1g", "wpa_supplicant_s1g"):
-            svc[u] = run(["systemctl", "is-active", u + ".service"]).strip() or "?"
+        units = ("mmhl-failover", "soak4", "hostapd_s1g", "wpa_supplicant_s1g")
+        states = run(["systemctl", "is-active"] + [u + ".service" for u in units]).split()
+        for u, st in zip(units, states + ["?"] * len(units)):
+            svc[u] = st
         for line in run(["systemctl", "list-units", "--no-legend", "--plain", "mimohl-radio@*"]).splitlines():
             parts = line.split()
             if parts:
@@ -870,7 +875,9 @@ class Collector:
             except Exception as e:   # never die; show the error on the page
                 with self.lock:
                     self.status = dict(self.status, error="%s: %s" % (type(e).__name__, e))
-            nxt += self.args.interval
+            # Keep the dashboard's share of the CPU small: if a poll took longer than
+            # the interval (many radios, slow Pi), wait at least as long as it took.
+            nxt = max(nxt + self.args.interval, time.monotonic() + self.tick_ms / 1000)
             time.sleep(max(0.2, nxt - time.monotonic()))
 
     def snapshot(self, history=True):
