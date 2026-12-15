@@ -62,6 +62,12 @@ KLOG_BAD = re.compile(
     r"hung|BUG|Oops|lockup|reset|stuck", re.I)
 
 
+# "morse_usb 1-1.4:1.0: enable_fixed_rate : N" (parameter dump at probe time)
+PARAM_DUMP_RE = re.compile(r"morse_\w+ \S+:\s+\w+\s+: \S*\s*$")
+# patch 0003: "morse_usb 1-1.3:1.0: s1g_freq_shift: RF = channel -26000 kHz, ..."
+SHIFT_RE = re.compile(r"morse_\w+ (\S+): s1g_freq_shift: RF = channel ([+-]?\d+) kHz")
+
+
 def run(cmd, timeout=3.0, ns=None):
     """Run a read-only command, return stdout ('' on any failure)."""
     if ns:
@@ -319,6 +325,7 @@ class Collector:
         self.events = collections.deque(maxlen=200)   # failover + link events
         self.klog = collections.deque(maxlen=60)
         self.klog_seen = 0
+        self.freq_shift = {}        # usb interface (1-1.3:1.0) -> kHz, from dmesg
         self.slow = {}              # slow-tier cache
         self.slow_t = 0.0
         self.last_active = None
@@ -327,6 +334,8 @@ class Collector:
         self.conf = self._read_conf()
         self.linkd_ifaces = self._read_linkd_config()
         self.tick_ms = 0.0
+        self.timing = {}
+        self.last_links = []
         from settings import Settings
         self.settings = Settings(self, run)
         self._journal_history()
@@ -515,6 +524,13 @@ class Collector:
     # ---------- slow tier (every --slow seconds)
     def collect_slow(self, now, links):
         s = {}
+        parts, mark = {}, [time.monotonic()]
+
+        def lap(name):
+            t = time.monotonic()
+            parts[name] = round((t - mark[0]) * 1000)
+            mark[0] = t
+        s["_parts"] = parts
         s["throttled"] = parse_throttled(run(["vcgencmd", "get_throttled"]))
         t = read("/sys/class/thermal/thermal_zone0/temp").strip()
         s["temp_c"] = round(int(t) / 1000, 1) if t.isdigit() else None
@@ -549,6 +565,7 @@ class Collector:
             if parts:
                 svc[parts[0].replace(".service", "")] = parts[2] if len(parts) > 2 else "?"
         s["services"] = svc
+        lap("pi+services")
         s["procs"] = [l for l in run(["pgrep", "-af", "soak4|iperf3|hostapd|wpa_supplicant|mmhl_failover"]).splitlines()
                       if "pgrep" not in l][:20]
         # linkd
@@ -561,6 +578,7 @@ class Collector:
             s["linkd"] = None
         # WireGuard
         s["wg"] = self.collect_wg(now)
+        lap("linkd+wg")
         if self.root:
             s["chan"] = {}
             for L in links:
@@ -569,6 +587,7 @@ class Collector:
                     s["chan"][(L["ns"] or "", L["if"])] = json.loads(out)
                 except ValueError:
                     pass
+            lap("morse_cli channel")
             s["mmrc"] = {}
             for L in links:
                 if not L.get("phy"):
@@ -577,7 +596,9 @@ class Collector:
                 mm = parse_mmrc_csv(txt)
                 if mm:
                     s["mmrc"][L["phy"]] = mm
+            lap("debugfs")
             self.collect_klog()
+            lap("dmesg")
         return s
 
     def collect_wg(self, now):
@@ -606,6 +627,11 @@ class Collector:
         if len(lines) < self.klog_seen:   # ring wrapped / cleared
             self.klog_seen = 0
         for l in lines[self.klog_seen:]:
+            m = SHIFT_RE.search(l)
+            if m:
+                self.freq_shift[m.group(1)] = int(m.group(2))
+            if PARAM_DUMP_RE.search(l):      # driver prints every module param at probe
+                continue
             if KLOG_RE.search(l):
                 self.klog.append({"line": l[:300], "bad": bool(KLOG_BAD.search(l))})
         self.klog_seen = len(lines)
@@ -615,10 +641,8 @@ class Collector:
         t0 = time.monotonic()
         now = time.time()
         links = self.collect_links(now)
-        if now - self.slow_t >= self.args.slow or not self.slow:
-            self.slow = self.collect_slow(now, links)
-            self.slow_t = now
-            links = [self.build_link_refresh(L) for L in links]
+        self.last_links = links     # the slow thread works from these
+        links = [self.build_link_refresh(L) for L in links]
         for L in links:
             self.finish(L)
         self.pair_links(links)
@@ -632,14 +656,12 @@ class Collector:
                                        round((L.get("rx_mbps") or 0) + (L.get("tx_mbps") or 0), 3),
                                        L.get("tx_mcs"), L.get("snr_db")])
         self.sys_hist.append([round(now, 1), system.get("est_mbps"), system.get("measured_mbps")])
-        try:
-            self.settings.collect(links)
-        except Exception as e:
-            print("settings read failed: %s" % e, flush=True)
         self.tick_ms = round((time.monotonic() - t0) * 1000)
+        self.timing["fast_ms"] = self.tick_ms
         slow = {k: v for k, v in self.slow.items() if k not in ("chan", "mmrc", "linkd")}
         st = {
             "version": VERSION, "time": now, "root": self.root, "tick_ms": self.tick_ms,
+            "timing": dict(self.timing),
             "interval_s": self.args.interval, "host": slow.get("hostname"),
             "conf": {k: self.conf.get(k) for k in ("ROLE", "COUNTRY", "IF_PREFIX", "RADIO0", "RADIO1", "RADIO2", "RADIO3") if k in self.conf},
             "system": system, "pi": slow, "links": links,
@@ -650,9 +672,26 @@ class Collector:
         with self.lock:
             self.status = st
 
+    def shift_khz(self, L):
+        if L.get("usb") in self.freq_shift:
+            return self.freq_shift[L["usb"]]
+        p = read("/sys/module/morse/parameters/s1g_freq_shift").strip()
+        if re.fullmatch(r"[+-]?\d+", p or "x"):
+            return int(p) or None
+        for kv in re.split(r"[,; ]+", p or ""):
+            mac, _, v = kv.partition("=")
+            if mac.lower() == (L.get("mac") or "").lower() and re.fullmatch(r"[+-]?\d+", v):
+                return int(v)
+        return None
+
     def finish(self, L):
         """Numbers derived from channel width, which may only be known after the slow tier."""
-        L["s1g_channel"] = s1g_channel(L.get("freq_mhz"), L.get("width_mhz"))
+        sh = self.shift_khz(L)
+        if sh and L.get("freq_mhz"):
+            # firmware reports the RF frequency; the channel is RF minus the shift
+            L["freq_shift_mhz"] = sh / 1000
+            L["chan_freq_mhz"] = round(L["freq_mhz"] - sh / 1000, 3)
+        L["s1g_channel"] = s1g_channel(L.get("chan_freq_mhz") or L.get("freq_mhz"), L.get("width_mhz"))
         if L.get("_survey_noise") is not None:
             L["noise_dbm"], L["noise_src"] = L.pop("_survey_noise"), "survey"
         else:
@@ -799,7 +838,30 @@ class Collector:
         except Exception:
             self.peer_status = None
 
+    def slow_loop(self):
+        """morse_cli, debugfs, vcgencmd, dmesg and the settings reads run here, so
+        a slow command never delays the 2 s radio poll."""
+        while not self.status:      # let the first radio poll finish
+            time.sleep(0.2)
+        while True:
+            now = time.time()
+            try:
+                if now - self.slow_t >= self.args.slow:
+                    t0 = time.monotonic()
+                    self.slow = self.collect_slow(now, list(self.last_links))
+                    self.slow_t = now
+                    self.timing["slow_ms"] = round((time.monotonic() - t0) * 1000)
+                st = self.settings
+                if self.last_links and (now - st.cache_t >= self.args.settings_interval or not st.cache_t):
+                    t0 = time.monotonic()
+                    st.collect(list(self.last_links), force=True)
+                    self.timing["settings_ms"] = round((time.monotonic() - t0) * 1000)
+            except Exception as e:
+                print("slow poll failed: %s: %s" % (type(e).__name__, e), flush=True)
+            time.sleep(1.0)
+
     def loop(self):
+        threading.Thread(target=self.slow_loop, daemon=True).start()
         nxt = time.monotonic()
         while True:
             try:
@@ -917,6 +979,8 @@ def main(argv=None):
         col = Collector(a)
     if a.once:
         col.tick()
+        col.slow = col.collect_slow(time.time(), col.last_links)
+        col.settings.collect(col.last_links, force=True)
         time.sleep(min(a.interval, 2))
         col.tick()
         json.dump(col.snapshot(False), sys.stdout, indent=1, default=str)

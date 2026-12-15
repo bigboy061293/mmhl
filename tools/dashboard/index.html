@@ -240,7 +240,8 @@ function tiles(st) {
 function linkCard(L) {
   const p = L.peer || {}, ld = L.linkd, far = L.far, mm = L.mmrc && L.mmrc.best;
   const kv = (k, v, cls = "", wide = false) => `<div class="${wide ? "wide" : ""}"><div class="k">${k}</div><div class="x ${cls}">${v}</div></div>`;
-  const chan = L.freq_mhz ? `ch ${L.s1g_channel ?? "?"} · ${f(L.freq_mhz, 1)} MHz` : (L.plan ? `plan: ${esc(L.plan.split(" ")[0])} MHz ch ${esc(L.plan.split(" ")[1])}` : "–");
+  const chan = L.freq_shift_mhz ? `RF ${f(L.freq_mhz, 1)} MHz (ch ${L.s1g_channel ?? "?"} ${f(L.chan_freq_mhz, 1)} MHz shifted ${L.freq_shift_mhz > 0 ? "+" : ""}${f(L.freq_shift_mhz, 1)} MHz)` :
+    L.freq_mhz ? `ch ${L.s1g_channel ?? "?"} · ${f(L.freq_mhz, 1)} MHz` : (L.plan ? `plan: ${esc(L.plan.split(" ")[0])} MHz ch ${esc(L.plan.split(" ")[1])}` : "–");
   return `<section class="card link ${L.role === "active" ? "active" : ""}">
     <div class="top"><span class="name">${esc(L.id)}</span>${roleBadge(L)}${ld ? healthBadge(ld.health) : ""}</div>
     <div class="small muted">${esc(L.mode || "?")} · ${f(L.width_mhz, 0, " MHz")}${L.primary_bw_mhz ? " (prim " + L.primary_bw_mhz + ")" : ""} · ${chan} · USB ${esc(L.usb || "?")} · ${esc(L.mac || "")}</div>
@@ -288,7 +289,8 @@ function piTable(st) {
   if (st.peer) r("Far-end Pi", st.peer.ok ? `${esc(st.peer.host)} · ${esc(st.peer.mode)} · ${st.peer.links} radios · ${f(st.peer.temp_c, 0, " °C")}` +
     (st.peer.throttled && st.peer.throttled.flags.length ? ` · <span class="badge b-warn">▲ ${esc(st.peer.throttled.flags.join(", "))}</span>` : "") : `<span class="badge b-crit">✕ unreachable</span> ${esc(st.peer.url)}`);
   if (st.conf && st.conf.ROLE) r("mimohl.conf", `ROLE=${esc(st.conf.ROLE)} · ${["RADIO0", "RADIO1", "RADIO2", "RADIO3"].map((k) => st.conf[k] ? esc(st.conf[k]) : "").filter(Boolean).join(" | ")}`);
-  r("Dashboard", `poll ${st.interval_s}s, last tick ${st.tick_ms} ms${st.root ? "" : ' · <span class="badge b-warn">▲ not root: no netns, morse_cli, debugfs, wg</span>'}`);
+  const tm = st.timing || {}, parts = (st.pi || {})._parts || {};
+  r("Dashboard", `poll ${st.interval_s}s · radio poll ${tm.fast_ms ?? "–"} ms · slow poll ${tm.slow_ms ?? "–"} ms <span class="small muted">(${Object.entries(parts).map(([k, v]) => esc(k) + " " + v).join(", ")})</span> · settings read ${tm.settings_ms ?? "–"} ms${st.root ? "" : ' · <span class="badge b-warn">▲ not root: no netns, morse_cli, debugfs, wg</span>'}`);
   return rows.join("");
 }
 

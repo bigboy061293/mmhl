@@ -242,7 +242,7 @@ class Settings:
         s["power_save"] = m.group(1) if m else None
         if phy:
             s.update(parse_phy_info(self.run(["iw", "phy", phy, "info"], ns=ns, timeout=4)))
-        if self.c.root:
+        if self.c.root and L.get("oper") != "down":   # morse_cli needs the interface up
             s["duty"] = parse_duty(self.run(["morse_cli", "-i", ifn, "duty_cycle"], ns=ns))
             for p in CHIP_PARAMS:
                 out = self.run(["morse_cli", "-i", ifn, "get", p], ns=ns)
