@@ -82,6 +82,16 @@ button:disabled { opacity: .5; cursor: default; }
 .res { font-size: 12px; margin-top: 6px; }
 .res .ok { color: var(--good); } .res .no { color: var(--crit); }
 .note { font-size: 12px; color: var(--ink2); margin-top: 4px; }
+
+.q { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 4px;
+  border-radius: 50%; border: 1px solid var(--ink2); color: var(--ink2); font-size: 10px; font-weight: 700;
+  cursor: help; vertical-align: 1px; user-select: none; }
+.q:hover, .q:focus, .q.on { border-color: var(--s1); color: var(--s1); outline: none; }
+.helpbox { position: absolute; z-index: 5; max-width: 340px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: 12px; line-height: 1.45;
+  box-shadow: 0 4px 14px rgba(0,0,0,.18); display: none; }
+.helpbox b { display: block; margin-bottom: 2px; font-size: 13px; }
+.helpbox .eff { margin-top: 4px; }
 .banner { padding: 6px 10px; border: 1px solid var(--warn); border-radius: 6px; font-size: 13px; margin-bottom: 10px; }
 
 </style>
@@ -125,6 +135,7 @@ button:disabled { opacity: .5; cursor: default; }
   </details>
 </main>
 <div class="tip" id="tip"></div>
+<div class="helpbox" id="helpbox" role="tooltip"></div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -332,6 +343,69 @@ async function poll() {
   } finally { busy = false; }
 }
 
+
+// Short help per setting: what it is, and how it changes the link.
+const HELP = {
+  txpower: ["TX power", "Power the radio sends at, in dBm (+3 dB = twice the power).",
+    "Higher: stronger signal at the far end, so more range and a higher MCS. But more USB current, more interference to our own radios next to it, and at short range the far receiver overloads (bench: 8 MHz was fastest at ~10 dBm, not 19). Lower: less range and margin against a jammer. The driver caps it at the channel's legal limit; auto = that limit."],
+  rate: ["MCS / rate", "MCS = modulation and coding: MCS0 (BPSK 1/2) is slowest and most robust, MCS9 (256-QAM 5/6) fastest and needs the most SNR. MCS10 is a 1 MHz-only extra-robust mode.",
+    "Auto: rate control tries rates every 100 ms and keeps the best; it follows fading and interference. Fixed: always this MCS, bandwidth and guard interval, handy for tests. Too high for the SNR gives retries, loss and drops; too low wastes airtime. The driver cannot switch back to auto in place, so auto reconnects the peer (a few seconds down)."],
+  duty: ["Duty cycle", "Caps the share of time this radio may transmit. Some countries require it (EU/Japan); the US does not.",
+    "A 10% limit means at most ~10% of the PHY rate, so throughput falls in proportion. Keep it off unless regulation needs it. Spread: the budget is used evenly. Burst: send at full speed until the budget runs out, then wait."],
+  rts: ["RTS threshold", "Frames bigger than this many bytes first do an RTS/CTS handshake to reserve the channel.",
+    "Helps when stations can't hear each other (hidden nodes) or long frames keep colliding. Costs extra airtime on every frame, which hurts most on 1 MHz. On a point-to-point link, keep it off."],
+  retry: ["Retry limits", "How many times a frame is resent before it is dropped. Short = frames up to the RTS threshold, long = bigger frames.",
+    "Higher: fewer lost packets, but more delay and jitter under interference, and linkd sees a bad link later, so failover is slower. Lower: loss shows up sooner (faster failover), but more packets lost on a link that is only briefly bad."],
+  power_save: ["Power save", "Lets a STA sleep between beacons.",
+    "Saves battery, but adds delay (up to beacon interval × DTIM) and can lower throughput. Keep it off on a link that carries traffic."],
+  beacon_loss_count: ["Beacon loss count", "How many beacons in a row a STA may miss before it reports the link lost.",
+    "Time to detect = count × beacon interval (15 × 100 TU ≈ 1.5 s). Lower: a dead link is detected and failed over faster, but short interference can drop a good link. Higher: steadier, but slower to notice a dead link."],
+  ack_timeout_adjust: ["ACK timeout adjust", "Extra time, in µs, to wait for the far end's ACK.",
+    "Too short for the distance: ACKs arrive late, every frame is retried, and throughput collapses even with good RSSI. Too long: wasted airtime after real losses. Radio waves add ~6.7 µs per km round trip; raise it only on long links that show many retries with good RSSI."],
+  role: ["Mode", "AP sends beacons and the other end joins it as a STA. Each link needs one AP and one STA on the same channel and SSID.",
+    "No direct effect on speed. With power save, the AP buffers frames for sleeping STAs."],
+  bw: ["Bandwidth", "Width of the channel: 1, 2, 4 or 8 MHz.",
+    "Twice the width gives about twice the throughput, but noise also doubles (+3 dB), so range drops. 8 MHz vs 1 MHz: ~8× the speed, ~9 dB less sensitivity. A wider channel is also more likely to overlap a jammer. 1 MHz (with MCS10) is the long-range lifeline."],
+  ch: ["Channel", "Where the channel sits in 902–928 MHz (centre = 902 + ch/2 MHz).",
+    "Pick a quiet part of the band (watch retries, PER and busy %). Leave a gap between our own radios, because co-located radios leak into each other. Channels near the band edges have lower power caps."],
+  prim: ["Primary width", "Width of the primary sub-channel inside a wide channel. Beacons and control frames go out on it; data still uses the full width.",
+    "1 MHz primary: beacons reach further, so the link stays associated at longer range, but they take more airtime. 2 MHz primary: less beacon overhead, slightly less beacon range."],
+  primidx: ["Primary 1 MHz index", "Which 1 MHz slot inside the channel carries the primary (0 = lowest).",
+    "Move it away from a narrow-band interferer that covers part of the channel, so beacons and control frames still get through."],
+  sgi: ["Short guard interval", "Pause between OFDM symbols: short GI (SGI) or long GI.",
+    "Short GI gives ~11% more throughput. Long GI handles echoes (multipath, long outdoor paths) better. When short GI is allowed, rate control still uses long GI if it works better."],
+  beacon_int: ["Beacon interval", "Time between beacons, in TU (1 TU = 1.024 ms).",
+    "Shorter: lost links are noticed sooner and joins are quicker, but beacons use more airtime (most costly on 1 MHz). Longer: less overhead, slower to notice a lost link."],
+  dtim: ["DTIM period", "Every Nth beacon announces buffered broadcast and multicast frames to sleeping STAs.",
+    "Matters only with power save. 1 = least delay for broadcast traffic (ARP, discovery). Higher saves STA power but delays broadcasts."],
+};
+const qmark = (k) => HELP[k] ? `<span class="q" tabindex="0" role="button" aria-label="What is this?" data-help="${k}">?</span>` : "";
+let helpPinned = null;
+function showHelp(el) {
+  const h = HELP[el.dataset.help], box = $("helpbox");
+  if (!h) return;
+  box.innerHTML = `<b>${esc(h[0])}</b>${esc(h[1])}<div class="eff"><i>Effect on the link:</i> ${esc(h[2])}</div>`;
+  box.style.display = "block";
+  const r = el.getBoundingClientRect();
+  let x = window.scrollX + r.left - 10, y = window.scrollY + r.bottom + 6;
+  x = Math.max(window.scrollX + 6, Math.min(x, window.scrollX + document.documentElement.clientWidth - box.offsetWidth - 6));
+  if (r.bottom + box.offsetHeight + 12 > window.innerHeight) y = window.scrollY + r.top - box.offsetHeight - 6;
+  box.style.left = x + "px"; box.style.top = y + "px";
+}
+function hideHelp() { $("helpbox").style.display = "none"; document.querySelectorAll(".q.on").forEach((q) => q.classList.remove("on")); helpPinned = null; }
+document.addEventListener("mouseover", (e) => { const q = e.target.closest(".q"); if (q && !helpPinned) showHelp(q); });
+document.addEventListener("mouseout", (e) => { const q = e.target.closest(".q"); if (q && !helpPinned) $("helpbox").style.display = "none"; });
+document.addEventListener("click", (e) => {
+  const q = e.target.closest(".q");
+  if (q) { e.preventDefault(); if (helpPinned === q) return hideHelp(); hideHelp(); helpPinned = q; q.classList.add("on"); showHelp(q); return; }
+  if (helpPinned && !e.target.closest("#helpbox")) hideHelp();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideHelp();
+  const q = e.target.closest && e.target.closest(".q");
+  if (q && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); helpPinned = q; q.classList.add("on"); showHelp(q); }
+});
+
 // ---------------------------------------------------------------- settings
 let SET = null;            // last /api/settings
 const dirty = new Set();   // link ids with unsaved edits: don't re-render those
@@ -346,40 +420,40 @@ function setCard(id, s, allow) {
   const rows = s.rate_rows || [];
   const rdis = allow && s.radio_editable ? "" : "disabled";
   const c = s.conf;
-  const row = (label, input, now) => `<div class="row"><label>${label}</label><div>${input}</div>${now ? `<div class="now">${now}</div>` : ""}</div>`;
+  const row = (label, input, now, key) => `<div class="row"><label>${label}${qmark(key)}</label><div>${input}</div>${now ? `<div class="now">${now}</div>` : ""}</div>`;
   let h = `<section class="card set" data-id="${esc(id)}">
     <h3>${esc(id)}</h3><div class="small muted">${esc(s.phy || "")}${s.ns ? " · namespace " + esc(s.ns) : ""}</div>
     <fieldset data-group="live"><legend>Live (applies now, no restart)</legend>
     ${row("TX power", `<select name="txmode" ${dis}>${opt("fixed", "fixed", !tpAuto)}${opt("auto", "auto (max allowed)", tpAuto)}</select>
         <input type="number" name="txpower" min="0" max="30" step="1" value="${s.txpower_dbm != null ? Math.round(s.txpower_dbm) : ""}" ${dis}> dBm`,
-        `now ${f(s.txpower_dbm, 0, " dBm")}${c ? " · saved in conf: " + esc(c.txpower ?? "none") : ""} · driver caps at the channel limit`)}
+        `now ${f(s.txpower_dbm, 0, " dBm")}${c ? " · saved in conf: " + esc(c.txpower ?? "none") : ""} · driver caps at the channel limit`, "txpower")}
     ${row("MCS / rate", `<select name="rate" ${dis}>${opt("auto", "auto (rate control)", rate.mode === "auto")}${rows.map((r) =>
         opt(r.index, `fixed: MCS ${r.mcs} · ${r.bw} · ${r.gi}`, rate.mode === "fixed" && rate.index === r.index)).join("")}</select>`,
-        rate.mode === "fixed" ? `fixed to ${esc(rate.label)} until the peer re-associates` : (rows.length ? "auto. Back to auto re-associates the peer (a few s outage)" : "no rate table yet (no peer)"))}
+        rate.mode === "fixed" ? `fixed to ${esc(rate.label)} until the peer re-associates` : (rows.length ? "auto. Back to auto re-associates the peer (a few s outage)" : "no rate table yet (no peer)"), "rate")}
     ${row("Duty cycle", `<select name="dutyon" ${dis}>${opt("off", "off (100%)", !duty.enabled)}${opt("on", "limit to", duty.enabled)}</select>
         <input type="number" name="dutypct" min="0.01" max="100" step="0.1" value="${duty.pct ?? 100}" ${dis}> %
         <select name="dutymode" ${dis}>${opt("spread", "spread", duty.mode !== "burst")}${opt("burst", "burst", duty.mode === "burst")}</select>`,
-        duty.pct != null ? `now ${f(duty.pct, 1)}% ${esc(duty.mode || "")}` : "")}
-    ${row("RTS threshold", `<input name="rts" value="${esc(s.rts ?? "off")}" size="6" ${dis}> bytes or off`)}
+        duty.pct != null ? `now ${f(duty.pct, 1)}% ${esc(duty.mode || "")}` : "", "duty")}
+    ${row("RTS threshold", `<input name="rts" value="${esc(s.rts ?? "off")}" size="6" ${dis}> bytes or off`, "", "rts")}
     ${row("Retry limits", `short <input type="number" name="retry_short" min="1" max="255" value="${s.retry_short ?? ""}" ${dis}>
-        long <input type="number" name="retry_long" min="1" max="255" value="${s.retry_long ?? ""}" ${dis}>`)}
-    ${row("Power save", `<select name="power_save" ${dis}>${opt("off", "off", s.power_save !== "on")}${opt("on", "on", s.power_save === "on")}</select>`)}
+        long <input type="number" name="retry_long" min="1" max="255" value="${s.retry_long ?? ""}" ${dis}>`, "", "retry")}
+    ${row("Power save", `<select name="power_save" ${dis}>${opt("off", "off", s.power_save !== "on")}${opt("on", "on", s.power_save === "on")}</select>`, "", "power_save")}
     ${Object.entries((SET && SET.chip_params) || {}).map(([k, p]) => row(k.replace(/_/g, " "),
-        `<input type="number" name="${k}" min="${p.min}" max="${p.max}" value="${s[k] ?? ""}" ${dis}>`, esc(p.help))).join("")}
+        `<input type="number" name="${k}" min="${p.min}" max="${p.max}" value="${s[k] ?? ""}" ${dis}>`, esc(p.help), k)).join("")}
     <button data-act="live" ${dis}>Apply live settings</button>
     </fieldset>`;
   if (c) {
     const chans = ((SET && SET.channels) || {})[String(c.bw)] || [];
     h += `<fieldset data-group="radio"><legend>Radio (restarts this radio)</legend>
-    ${row("Mode", `<select name="role" ${rdis}>${opt("ap", "AP (access point)", c.role === "ap")}${opt("sta", "STA (station)", c.role === "sta")}</select>`)}
-    ${row("Bandwidth", `<select name="bw" ${rdis}>${[1, 2, 4, 8].map((b) => opt(b, b + " MHz", c.bw === b)).join("")}</select>`)}
+    ${row("Mode", `<select name="role" ${rdis}>${opt("ap", "AP (access point)", c.role === "ap")}${opt("sta", "STA (station)", c.role === "sta")}</select>`, "", "role")}
+    ${row("Bandwidth", `<select name="bw" ${rdis}>${[1, 2, 4, 8].map((b) => opt(b, b + " MHz", c.bw === b)).join("")}</select>`, "", "bw")}
     ${row("Channel", `<select name="ch" ${rdis}>${chans.map((x) => opt(x.ch, `ch ${x.ch} · ${x.freq.toFixed(1)} MHz`, x.ch === c.ch)).join("")}</select>`,
-        "US channels; BCF-disabled band edges left out. STA follows the AP's channel")}
-    ${row("Primary width", `<select name="prim" ${rdis}>${opt(1, "1 MHz", c.prim === 1)}${opt(2, "2 MHz", c.prim === 2)}</select>`)}
-    ${row("Primary 1 MHz index", `<input type="number" name="primidx" min="0" max="${c.bw - 1}" value="${c.primidx}" ${rdis}>`)}
-    ${row("Short GI", `<input type="checkbox" name="sgi" ${c.sgi ? "checked" : ""} ${rdis}>`)}
-    ${row("Beacon interval", `<input type="number" name="beacon_int" min="15" max="1000" value="${c.beacon_int}" ${rdis}> TU`)}
-    ${row("DTIM period", `<input type="number" name="dtim" min="1" max="255" value="${c.dtim}" ${rdis}>`)}
+        "US channels; BCF-disabled band edges left out. STA follows the AP's channel", "ch")}
+    ${row("Primary width", `<select name="prim" ${rdis}>${opt(1, "1 MHz", c.prim === 1)}${opt(2, "2 MHz", c.prim === 2)}</select>`, "", "prim")}
+    ${row("Primary 1 MHz index", `<input type="number" name="primidx" min="0" max="${c.bw - 1}" value="${c.primidx}" ${rdis}>`, "", "primidx")}
+    ${row("Short GI", `<input type="checkbox" name="sgi" ${c.sgi ? "checked" : ""} ${rdis}>`, "", "sgi")}
+    ${row("Beacon interval", `<input type="number" name="beacon_int" min="15" max="1000" value="${c.beacon_int}" ${rdis}> TU`, "", "beacon_int")}
+    ${row("DTIM period", `<input type="number" name="dtim" min="1" max="255" value="${c.dtim}" ${rdis}>`, "", "dtim")}
     ${s.radio_editable ? "" : `<div class="note">Read-only: ${esc(s.radio_why)}</div>`}
     <button data-act="radio" ${rdis}>Apply and restart radio…</button>
     <div class="confirm" hidden>This writes the new values to ${esc(SET.conf_path)} and restarts mimohl-radio@${esc(s.if)}.
