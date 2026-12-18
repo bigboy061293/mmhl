@@ -6,14 +6,15 @@
 #
 # Vantron VT-USB-AH-8108 LEDs, driver names (kernel adds _1, _2 ... on the
 # 2nd, 3rd ... dongle):
-#   morse_led0  GPIO4  green "HaLow" LED   driver default: <phy>assoc (STA only)
-#   morse_led1  GPIO5  (may not be fitted)  driver default: <phy>tpt
+#   morse_led0  GPIO4  not fitted on the Vantron board (left alone)
+#   morse_led1  GPIO5  "HaLow" LED          driver default: <phy>tpt
 #   morse_led2  GPIO6  power LED            driver default: default-on
 #
 # Usage:
 #   mmhl-leds.sh status          list each radio's LEDs and current trigger
-#   mmhl-leds.sh apply           STA: led0=assoc, AP: led0=tpt (blinks faster
-#                                with traffic), led1=tpt, led2=default-on
+#   mmhl-leds.sh apply           HaLow LED (led1): STA = assoc (on while
+#                                associated), AP = tpt (blinks faster with
+#                                traffic); power LED (led2) = default-on
 #   mmhl-leds.sh set <iface> <led0|led1|led2> <trigger>
 #                                e.g. set hl0 led0 none   (none, default-on,
 #                                <phy>tx, <phy>rx, <phy>assoc, <phy>radio, <phy>tpt)
@@ -64,12 +65,11 @@ status)
 apply)
 	for i in $(radios); do
 		p=$(phy_of "$i")
-		t0=${p}tpt
-		[ "$(iftype "$i")" = managed ] && t0=${p}assoc
+		t1=${p}tpt
+		[ "$(iftype "$i")" = managed ] && t1=${p}assoc
 		leds_of "$i" | while read -r slot l; do
 			case $slot in
-			led0) t=$t0 ;;
-			led1) t=${p}tpt ;;
+			led1) t=$t1 ;;
 			led2) t=default-on ;;
 			*) continue ;;
 			esac
@@ -84,5 +84,5 @@ set)
 	echo "$4" > "$l/trigger"
 	echo "$2 $3 -> $(cur_trigger "$l")"
 	;;
-*) sed -n '2,22p' "$0"; exit 2 ;;
+*) sed -n '2,23p' "$0"; exit 2 ;;
 esac
